@@ -12,7 +12,7 @@ import {
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
-import axios from "axios";
+import { api } from "../lib/api";
 import { useRouter } from "expo-router";
 import { LineChart, BarChart, PieChart } from "react-native-gifted-charts";
 
@@ -81,7 +81,7 @@ export default function DashboardScreen() {
 
   const fetchReports = async () => {
     try {
-      const response = await axios.get(`${BACKEND_URL}/api/reports`);
+      const response = await api.get(`${BACKEND_URL}/api/reports`);
       setReports(response.data);
     } catch (error) {
       console.error("Error fetching reports:", error);

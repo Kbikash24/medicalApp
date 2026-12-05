@@ -1,14 +1,17 @@
-from fastapi import FastAPI, APIRouter, HTTPException
+from fastapi import FastAPI, APIRouter, HTTPException, Depends, Header
 from dotenv import load_dotenv
 from starlette.middleware.cors import CORSMiddleware
+from starlette.concurrency import run_in_threadpool
 from motor.motor_asyncio import AsyncIOMotorClient
+import jwt
+from jwt import PyJWKClient
 import os
 import logging
 from pathlib import Path
 from pydantic import BaseModel, Field
 from typing import List, Optional, Dict, Any
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
 import base64
 import json
 from emergentintegrations.llm.chat import LlmChat, UserMessage, ImageContent
@@ -25,6 +28,9 @@ logger = logging.getLogger(__name__)
 
 # MongoDB connection (with fallback to in-memory storage)
 MEMORY_REPORTS = []
+# Bump when the disclaimer or privacy text changes so users are asked to accept again
+CONSENT_VERSION = "2026-12"
+MEMORY_CONSENTS: Dict[str, Dict[str, Any]] = {}
 USE_MONGODB = False
 client = None
 db = None
@@ -58,6 +64,39 @@ app.add_middleware(
 # Create a router with the /api prefix
 api_router = APIRouter(prefix="/api")
 
+# Clerk auth: tokens are verified against the instance JWKS (e.g. https://xxx.clerk.accounts.dev)
+CLERK_ISSUER = os.environ.get('CLERK_ISSUER', '').rstrip('/')
+_jwks_client = (
+    PyJWKClient(f"{CLERK_ISSUER}/.well-known/jwks.json", cache_keys=True)
+    if CLERK_ISSUER
+    else None
+)
+if not CLERK_ISSUER:
+    logger.warning("CLERK_ISSUER not set; authenticated routes will return 500")
+
+async def get_current_user(authorization: Optional[str] = Header(None)) -> str:
+    """Verify the Clerk session token and return the Clerk user id."""
+    if _jwks_client is None:
+        raise HTTPException(status_code=500, detail="Authentication is not configured")
+    if not authorization or not authorization.lower().startswith("bearer "):
+        raise HTTPException(status_code=401, detail="Not authenticated")
+
+    token = authorization[7:].strip()
+    try:
+        # PyJWKClient does blocking network IO on cache miss
+        signing_key = await run_in_threadpool(_jwks_client.get_signing_key_from_jwt, token)
+        claims = jwt.decode(
+            token,
+            signing_key.key,
+            algorithms=["RS256"],
+            issuer=CLERK_ISSUER,
+            options={"require": ["exp", "iat", "sub"], "verify_aud": False},
+        )
+    except jwt.PyJWTError as e:
+        logger.info(f"Rejected token: {e}")
+        raise HTTPException(status_code=401, detail="Invalid or expired token")
+    return claims["sub"]
+
 # Models
 class ReportAnalysisRequest(BaseModel):
     image_base64: str
@@ -87,6 +126,7 @@ class AnalyzedReport(BaseModel):
 
 class SavedReport(BaseModel):
     id: str = Field(default_factory=lambda: str(uuid.uuid4()))
+    user_id: str
     report_data: AnalyzedReport
     saved_at: datetime = Field(default_factory=datetime.utcnow)
 
@@ -204,7 +244,7 @@ async def health_check():
     return health_status
 
 @api_router.post("/analyze-report", response_model=AnalyzedReport)
-async def analyze_report(request: ReportAnalysisRequest):
+async def analyze_report(request: ReportAnalysisRequest, user_id: str = Depends(get_current_user)):
     """Analyze a medical report image and return structured results"""
     try:
         # Validate base64 image
@@ -249,10 +289,10 @@ async def analyze_report(request: ReportAnalysisRequest):
         raise HTTPException(status_code=500, detail=str(e))
 
 @api_router.post("/save-report", response_model=SavedReport)
-async def save_report(report: AnalyzedReport):
+async def save_report(report: AnalyzedReport, user_id: str = Depends(get_current_user)):
     """Save an analyzed report to database"""
     try:
-        saved_report = SavedReport(report_data=report)
+        saved_report = SavedReport(report_data=report, user_id=user_id)
         
         if USE_MONGODB and db is not None:
             try:
@@ -274,12 +314,19 @@ async def save_report(report: AnalyzedReport):
         raise HTTPException(status_code=500, detail=str(e))
 
 @api_router.get("/reports", response_model=List[SavedReport])
-async def get_reports():
-    """Get all saved reports"""
+async def get_reports(user_id: str = Depends(get_current_user)):
+    """Get all saved reports for the current user"""
+    def own_memory_reports():
+        return sorted(
+            (r for r in MEMORY_REPORTS if r.user_id == user_id),
+            key=lambda x: x.saved_at,
+            reverse=True,
+        )
+
     try:
         if USE_MONGODB and db is not None:
             try:
-                reports = await db.reports.find().sort("saved_at", -1).to_list(100)
+                reports = await db.reports.find({"user_id": user_id}).sort("saved_at", -1).to_list(100)
                 result = []
                 for r in reports:
                     r.pop("_id", None)
@@ -293,20 +340,20 @@ async def get_reports():
                 return result
             except Exception as db_error:
                 logger.error(f"MongoDB fetch failed, using memory: {db_error}")
-                return sorted(MEMORY_REPORTS, key=lambda x: x.saved_at, reverse=True)
+                return own_memory_reports()
         else:
             logger.info(f"Retrieved {len(MEMORY_REPORTS)} reports from memory")
-            return sorted(MEMORY_REPORTS, key=lambda x: x.saved_at, reverse=True)
+            return own_memory_reports()
     except Exception as e:
         logger.error(f"Error getting reports: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
 @api_router.get("/reports/{report_id}", response_model=SavedReport)
-async def get_report(report_id: str):
+async def get_report(report_id: str, user_id: str = Depends(get_current_user)):
     """Get a specific report by ID"""
     try:
-        if USE_MONGODB:
-            report = await db.reports.find_one({"id": report_id})
+        if USE_MONGODB and db is not None:
+            report = await db.reports.find_one({"id": report_id, "user_id": user_id})
             if not report:
                 raise HTTPException(status_code=404, detail="Report not found")
             report.pop("_id", None)
@@ -317,7 +364,7 @@ async def get_report(report_id: str):
             return SavedReport(**report)
         else:
             for report in MEMORY_REPORTS:
-                if report.id == report_id:
+                if report.id == report_id and report.user_id == user_id:
                     return report
             raise HTTPException(status_code=404, detail="Report not found")
     except HTTPException:
@@ -327,31 +374,36 @@ async def get_report(report_id: str):
         raise HTTPException(status_code=500, detail=str(e))
 
 @api_router.delete("/reports/{report_id}")
-async def delete_report(report_id: str):
+async def delete_report(report_id: str, user_id: str = Depends(get_current_user)):
     """Delete a report by ID"""
+    def owns(report) -> bool:
+        return report.user_id == user_id and (report.id == report_id or report.report_data.id == report_id)
+
     try:
         if USE_MONGODB and db is not None:
             try:
-                # Try to delete by SavedReport.id first
-                result = await db.reports.delete_one({"id": report_id})
+                # Match either the saved-report id or the inner report id, scoped to the owner
+                result = await db.reports.delete_one({
+                    "user_id": user_id,
+                    "$or": [{"id": report_id}, {"report_data.id": report_id}],
+                })
                 if result.deleted_count == 0:
-                    # Try by report_data.id as fallback
-                    result = await db.reports.delete_one({"report_data.id": report_id})
-                    if result.deleted_count == 0:
-                        raise HTTPException(status_code=404, detail="Report not found")
+                    raise HTTPException(status_code=404, detail="Report not found")
                 logger.info(f"Deleted report: {report_id}")
                 return {"message": "Report deleted successfully"}
+            except HTTPException:
+                raise
             except Exception as db_error:
                 logger.error(f"MongoDB delete failed: {db_error}")
                 # Try memory fallback
                 for i, report in enumerate(MEMORY_REPORTS):
-                    if report.id == report_id or report.report_data.id == report_id:
+                    if owns(report):
                         MEMORY_REPORTS.pop(i)
                         return {"message": "Report deleted successfully"}
                 raise HTTPException(status_code=404, detail="Report not found")
         else:
             for i, report in enumerate(MEMORY_REPORTS):
-                if report.id == report_id or report.report_data.id == report_id:
+                if owns(report):
                     MEMORY_REPORTS.pop(i)
                     logger.info(f"Deleted report from memory: {report_id}")
                     return {"message": "Report deleted successfully"}
@@ -361,20 +413,19 @@ async def delete_report(report_id: str):
     except Exception as e:
         logger.error(f"Error deleting report: {e}")
         raise HTTPException(status_code=500, detail=str(e))
-    except Exception as e:
-        logger.error(f"Error deleting report: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
 
 @api_router.post("/compare-reports")
-async def compare_reports(request: CompareReportsRequest):
+async def compare_reports(request: CompareReportsRequest, user_id: str = Depends(get_current_user)):
     """Compare multiple reports and show trends"""
     try:
         if len(request.report_ids) < 2:
             raise HTTPException(status_code=400, detail="Need at least 2 reports to compare")
+        if not (USE_MONGODB and db is not None):
+            raise HTTPException(status_code=503, detail="Comparison requires the database")
         
         reports = []
         for report_id in request.report_ids:
-            report = await db.reports.find_one({"id": report_id})
+            report = await db.reports.find_one({"id": report_id, "user_id": user_id})
             if report:
                 report.pop("_id", None)
                 reports.append(report)
@@ -410,6 +461,70 @@ async def compare_reports(request: CompareReportsRequest):
     except Exception as e:
         logger.error(f"Error comparing reports: {e}")
         raise HTTPException(status_code=500, detail=str(e))
+
+class ConsentRequest(BaseModel):
+    version: str
+
+class ConsentStatus(BaseModel):
+    accepted: bool
+    version: str
+    accepted_at: Optional[datetime] = None
+
+@api_router.get("/consent", response_model=ConsentStatus)
+async def get_consent(user_id: str = Depends(get_current_user)):
+    """Whether the user has accepted the current disclaimer and privacy notice"""
+    if USE_MONGODB and db is not None:
+        record = await db.consents.find_one({"user_id": user_id})
+    else:
+        record = MEMORY_CONSENTS.get(user_id)
+
+    accepted = bool(record and record.get("version") == CONSENT_VERSION)
+    return ConsentStatus(
+        accepted=accepted,
+        version=CONSENT_VERSION,
+        accepted_at=record.get("accepted_at") if accepted else None,
+    )
+
+@api_router.post("/consent", response_model=ConsentStatus)
+async def accept_consent(request: ConsentRequest, user_id: str = Depends(get_current_user)):
+    """Record that the user accepted the current disclaimer and privacy notice"""
+    if request.version != CONSENT_VERSION:
+        raise HTTPException(status_code=400, detail="Outdated consent version")
+
+    record = {
+        "user_id": user_id,
+        "version": CONSENT_VERSION,
+        "accepted_at": datetime.now(timezone.utc),
+    }
+    if USE_MONGODB and db is not None:
+        try:
+            await db.consents.replace_one({"user_id": user_id}, record, upsert=True)
+        except Exception as e:
+            logger.error(f"Failed to save consent: {e}")
+            raise HTTPException(status_code=500, detail="Could not save consent")
+    else:
+        MEMORY_CONSENTS[user_id] = record
+
+    return ConsentStatus(accepted=True, version=CONSENT_VERSION, accepted_at=record["accepted_at"])
+
+@api_router.delete("/account")
+async def delete_account_data(user_id: str = Depends(get_current_user)):
+    """Permanently delete every report and the consent record belonging to the user"""
+    MEMORY_REPORTS[:] = [r for r in MEMORY_REPORTS if r.user_id != user_id]
+    MEMORY_CONSENTS.pop(user_id, None)
+
+    deleted_reports = 0
+    if USE_MONGODB and db is not None:
+        try:
+            result = await db.reports.delete_many({"user_id": user_id})
+            deleted_reports = result.deleted_count
+            await db.consents.delete_many({"user_id": user_id})
+        except Exception as e:
+            logger.error(f"Failed to delete account data: {e}")
+            raise HTTPException(status_code=500, detail="Could not delete your data. Please try again.")
+
+    logger.info(f"Deleted account data for {user_id}: {deleted_reports} reports")
+    return {"message": "Account data deleted", "deleted_reports": deleted_reports}
 
 # Include the router in the main app
 app.include_router(api_router)

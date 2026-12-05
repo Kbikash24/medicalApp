@@ -47,7 +47,10 @@
       "expo-web-browser",
       "expo-font",
       "expo-image",
-      "expo-status-bar"
+      "expo-status-bar",
+      "@clerk/expo",
+      "expo-secure-store",
+      "@clerk/expo-google-signin"
     ],
     "experiments": {
       "typedRoutes": true

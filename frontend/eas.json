@@ -14,7 +14,8 @@
         "buildType": "apk"
       },
       "env": {
-        "EXPO_PUBLIC_BACKEND_URL": "https://medi-backend-q4wc.onrender.com"
+        "EXPO_PUBLIC_BACKEND_URL": "https://medi-backend-q4wc.onrender.com",
+        "EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY": "pk_test_YWxsb3dpbmctaGFyZS01MDYuY2xlcmsuYWNjb3VudHMuZGV2JA"
       }
     },
     "production": {
@@ -23,7 +24,8 @@
         "buildType": "apk"
       },
       "env": {
-        "EXPO_PUBLIC_BACKEND_URL": "https://medi-backend-q4wc.onrender.com"
+        "EXPO_PUBLIC_BACKEND_URL": "https://medi-backend-q4wc.onrender.com",
+        "EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY": "pk_test_YWxsb3dpbmctaGFyZS01MDYuY2xlcmsuYWNjb3VudHMuZGV2JA"
       }
     }
   },

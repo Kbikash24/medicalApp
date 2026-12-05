@@ -12,7 +12,8 @@ import {
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
-import axios from "axios";
+import { api } from "../lib/api";
+import DisclaimerBanner from "../components/DisclaimerBanner";
 import { useRouter } from "expo-router";
 
 const BACKEND_URL = process.env.EXPO_PUBLIC_BACKEND_URL || "";
@@ -63,7 +64,7 @@ export default function HistoryScreen() {
 
   const fetchReports = async () => {
     try {
-      const response = await axios.get(`${BACKEND_URL}/api/reports`);
+      const response = await api.get(`${BACKEND_URL}/api/reports`);
       setReports(response.data);
     } catch (error) {
       console.error("Error fetching reports:", error);
@@ -94,9 +95,7 @@ export default function HistoryScreen() {
               const report = reports.find((r) => r.id === reportId);
               const actualReportId = report?.report_data?.id || reportId;
 
-              await axios.delete(
-                `${BACKEND_URL}/api/reports/${actualReportId}`,
-              );
+              await api.delete(`${BACKEND_URL}/api/reports/${actualReportId}`);
 
               // Remove from local state
               setReports(reports.filter((r) => r.id !== reportId));
@@ -259,6 +258,8 @@ export default function HistoryScreen() {
             {formatDate(selectedReport.saved_at)}
           </Text>
         </View>
+
+        <DisclaimerBanner showHindi={showHindi} />
 
         {/* Summary */}
         <View style={styles.summaryCard}>

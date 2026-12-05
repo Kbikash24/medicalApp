@@ -14,7 +14,9 @@ import {
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import * as ImagePicker from "expo-image-picker";
-import axios from "axios";
+import { api } from "../lib/api";
+import DisclaimerBanner from "../components/DisclaimerBanner";
+import { useAuth } from "@clerk/expo";
 import { useRouter } from "expo-router";
 
 const BACKEND_URL = process.env.EXPO_PUBLIC_BACKEND_URL || "";
@@ -45,6 +47,7 @@ interface AnalyzedReport {
 
 export default function HomeScreen() {
   const router = useRouter();
+  const { signOut } = useAuth();
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [analyzedReport, setAnalyzedReport] = useState<AnalyzedReport | null>(
@@ -118,7 +121,7 @@ export default function HomeScreen() {
       console.log("Backend URL:", BACKEND_URL);
       console.log("Sending analysis request...");
 
-      const response = await axios.post(
+      const response = await api.post(
         `${BACKEND_URL}/api/analyze-report`,
         {
           image_base64: imageBase64,
@@ -163,7 +166,7 @@ export default function HomeScreen() {
 
     setIsSaving(true);
     try {
-      await axios.post(`${BACKEND_URL}/api/save-report`, analyzedReport);
+      await api.post(`${BACKEND_URL}/api/save-report`, analyzedReport);
       Alert.alert("Success", "Report saved successfully!", [
         {
           text: "OK",
@@ -221,6 +224,27 @@ export default function HomeScreen() {
 
   const renderHomeContent = () => (
     <ScrollView style={styles.scrollView} showsVerticalScrollIndicator={false}>
+      <View style={styles.topBar}>
+        <TouchableOpacity
+          style={styles.signOutButton}
+          onPress={() => router.push("/account")}
+        >
+          <Ionicons name="person-circle-outline" size={20} color="#9ca3af" />
+          <Text style={styles.signOutText}>
+            {showHindi ? "खाता" : "Account"}
+          </Text>
+        </TouchableOpacity>
+        <TouchableOpacity
+          style={styles.signOutButton}
+          onPress={() => signOut()}
+        >
+          <Ionicons name="log-out-outline" size={20} color="#9ca3af" />
+          <Text style={styles.signOutText}>
+            {showHindi ? "साइन आउट" : "Sign out"}
+          </Text>
+        </TouchableOpacity>
+      </View>
+
       {/* Hero Section */}
       <View style={styles.heroSection}>
         <Image
@@ -460,6 +484,8 @@ export default function HomeScreen() {
         </View>
       </View>
 
+      <DisclaimerBanner showHindi={showHindi} />
+
       {/* Summary */}
       <View style={styles.summaryCard}>
         <Text style={styles.cardTitle}>{showHindi ? "सारांश" : "Summary"}</Text>
@@ -614,6 +640,21 @@ const styles = StyleSheet.create({
     paddingHorizontal: 20,
   },
   // Hero Section
+  signOutButton: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    paddingVertical: 12,
+  },
+  topBar: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+  },
+  signOutText: {
+    color: "#9ca3af",
+    fontSize: 14,
+    fontWeight: "600",
+  },
   heroSection: {
     alignItems: "center",
     paddingTop: 30,

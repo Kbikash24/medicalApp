@@ -17,3 +17,5 @@ services:
         sync: false
       - key: EMERGENT_LLM_KEY
         sync: false
+      - key: CLERK_ISSUER
+        value: https://allowing-hare-506.clerk.accounts.dev

@@ -64,3 +64,6 @@ test_reports/
 
 # Memory
 memory/
+
+# Frontend source folder named lib (the Python rule above would otherwise hide it)
+!/frontend/lib/
