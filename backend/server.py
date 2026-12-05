@@ -15,6 +15,7 @@ from datetime import datetime, timezone
 import base64
 import json
 from emergentintegrations.llm.chat import LlmChat, UserMessage, ImageContent
+from report_files import prepare_pages, ReportFileError
 
 ROOT_DIR = Path(__file__).parent
 load_dotenv(ROOT_DIR / '.env')
@@ -99,7 +100,8 @@ async def get_current_user(authorization: Optional[str] = Header(None)) -> str:
 
 # Models
 class ReportAnalysisRequest(BaseModel):
-    image_base64: str
+    image_base64: Optional[str] = None  # kept for older app versions
+    file_base64: Optional[str] = None  # image or PDF, detected from the file contents
     language: str = "english"  # english or hindi
 
 class HealthParameter(BaseModel):
@@ -134,8 +136,8 @@ class CompareReportsRequest(BaseModel):
     report_ids: List[str]
 
 # Helper function to analyze medical report using GPT-4o
-async def analyze_medical_report(image_base64: str, language: str = "english") -> dict:
-    """Analyze a medical report image using OpenAI GPT-4o"""
+async def analyze_medical_report(pages: List[tuple], language: str = "english") -> dict:
+    """Analyze a medical report (one or more page images) using the vision model"""
     api_key = os.environ.get('EMERGENT_LLM_KEY')
     if not api_key:
         raise HTTPException(status_code=500, detail="LLM API key not configured")
@@ -180,12 +182,20 @@ IMPORTANT:
             system_message=system_message
         ).with_model("openai", "gpt-4.1-mini")
         
-        # Create image content
-        image_content = ImageContent(image_base64=image_base64)
-        
+        # One image per page, each with its real type
+        image_contents = [
+            ImageContent(image_base64=page_b64, mime_type=mime)
+            for page_b64, mime in pages
+        ]
+        page_note = (
+            f"The report has {len(pages)} pages; treat them as one report and combine all findings. "
+            if len(pages) > 1
+            else ""
+        )
+
         user_message = UserMessage(
-            text=f"Please analyze this medical report and provide the analysis in JSON format. Language preference: {language}",
-            file_contents=[image_content]
+            text=f"Please analyze this medical report and provide the analysis in JSON format. {page_note}Language preference: {language}",
+            file_contents=image_contents
         )
         
         response = await chat.send_message(user_message)
@@ -245,14 +255,20 @@ async def health_check():
 
 @api_router.post("/analyze-report", response_model=AnalyzedReport)
 async def analyze_report(request: ReportAnalysisRequest, user_id: str = Depends(get_current_user)):
-    """Analyze a medical report image and return structured results"""
+    """Analyze a medical report (image or PDF) and return structured results"""
     try:
-        # Validate base64 image
-        if not request.image_base64:
-            raise HTTPException(status_code=400, detail="No image provided")
+        payload = request.file_base64 or request.image_base64
+        if not payload:
+            raise HTTPException(status_code=400, detail="No file provided")
+
+        # Validate the file and turn PDFs into page images (CPU-bound)
+        try:
+            pages = await run_in_threadpool(prepare_pages, payload)
+        except ReportFileError as e:
+            raise HTTPException(status_code=e.status_code, detail=e.detail)
         
         # Analyze the report
-        analysis = await analyze_medical_report(request.image_base64, request.language)
+        analysis = await analyze_medical_report(pages, request.language)
         
         # Create AnalyzedReport object
         parameters = [
@@ -277,7 +293,7 @@ async def analyze_report(request: ReportAnalysisRequest, user_id: str = Depends(
             health_tips=analysis.get("health_tips", []),
             hindi_health_tips=analysis.get("hindi_health_tips"),
             overall_status=analysis.get("overall_status", "moderate"),
-            image_base64=request.image_base64[:100] + "..."  # Store truncated for reference
+            image_base64=payload[:100] + "..."  # Store truncated for reference
         )
         
         return report

@@ -13,6 +13,7 @@ SvasthPlus lets a user photograph a medical report, has a vision LLM extract and
 | Auth        | Google sign-in (native build only; hidden until Google client IDs are configured)                               | Implemented, needs credentials                  |
 | Auth        | Sign out; signed-out users can only reach the auth screens                                                      | Implemented                                     |
 | Scan        | Camera capture or gallery pick, base64 upload                                                                   | Working                                         |
+| Scan        | PDF upload; server renders the first 5 pages to images and analyzes them as one report (15 MB limit)            | Implemented                                     |
 | AI analysis | Vision LLM extracts parameter, value, unit, normal range, status, explanation                                   | Working                                         |
 | Language    | English and Hindi summary, explanations and tips                                                                | Working                                         |
 | Result view | Overall status, summary, parameter cards, health tips                                                           | Working                                         |
@@ -81,7 +82,7 @@ flowchart LR
 - The in-memory fallback silently loses data on restart and Render free tier sleeps after 15 minutes (30-60 s cold start looks like "analysis failed").
 - LLM JSON parsing is fragile: no schema validation, no retry, no structured-output mode.
 - The `language` request field has no real effect; the model always returns both languages.
-- Image MIME type is hardcoded to JPEG; no PDF or multi-page support.
+- PDF and multi-page reports are supported (first 5 pages); file types are detected from the file contents. Still missing: multi-photo capture and OCR confidence checks.
 - Log message says "GPT-4o" but the model is `gpt-4.1-mini`.
 
 **Backend debt**
@@ -115,7 +116,7 @@ flowchart LR
 | P0       | Mongo-only persistence with a startup check (drop the silent memory fallback)              | Reliability                 |
 | P0       | Rate limiting and image size limit; restrict CORS                                          | Cost and abuse control      |
 | P1       | Structured LLM output (JSON schema) with validation and one retry                          | Fewer failures              |
-| P1       | Client-side image compression before upload; PDF and multi-page support                    | Speed and coverage          |
+| P1       | Client-side image compression before upload (PDF support is done)                          | Speed and coverage          |
 | P1       | Store images (Cloudinary or S3) and show original next to the analysis                     | Trust                       |
 | P1       | Compare-reports screen (wire up the existing endpoint)                                     | Core value                  |
 | P1       | Real trend engine: normalised parameter names and units, reference-range aware             | Dashboard accuracy          |

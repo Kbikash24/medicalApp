@@ -14,7 +14,7 @@ export const legal = {
       },
       {
         heading: "AI processing",
-        body: "When you scan a report, the image is sent to our AI provider (OpenAI), which processes it under its own privacy terms. SvasthPlus does not keep the image itself.",
+        body: "When you scan or upload a report (image or PDF), its pages are sent to our AI provider (OpenAI), which processes them under its own privacy terms. SvasthPlus does not keep the image or PDF itself.",
       },
       {
         heading: "Your saved reports",
@@ -47,7 +47,7 @@ export const legal = {
       },
       {
         heading: "AI प्रोसेसिंग",
-        body: "जब आप रिपोर्ट स्कैन करते हैं, तो विश्लेषण के लिए तस्वीर हमारे AI प्रदाता (OpenAI) को भेजी जाती है, जो उसे अपनी गोपनीयता शर्तों के अनुसार प्रोसेस करता है। SvasthPlus तस्वीर को सहेजकर नहीं रखता।",
+        body: "जब आप रिपोर्ट (तस्वीर या PDF) स्कैन या अपलोड करते हैं, तो विश्लेषण के लिए उसके पेज हमारे AI प्रदाता (OpenAI) को भेजे जाते हैं, जो उन्हें अपनी गोपनीयता शर्तों के अनुसार प्रोसेस करता है। SvasthPlus तस्वीर या PDF को सहेजकर नहीं रखता।",
       },
       {
         heading: "आपकी सहेजी गई रिपोर्ट",

@@ -14,12 +14,15 @@ import {
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import * as ImagePicker from "expo-image-picker";
+import * as DocumentPicker from "expo-document-picker";
+import { File } from "expo-file-system";
 import { api } from "../lib/api";
 import DisclaimerBanner from "../components/DisclaimerBanner";
 import { useAuth } from "@clerk/expo";
 import { useRouter } from "expo-router";
 
 const BACKEND_URL = process.env.EXPO_PUBLIC_BACKEND_URL || "";
+const MAX_PDF_BYTES = 15 * 1024 * 1024; // matches the backend limit
 
 // Types
 interface HealthParameter {
@@ -116,7 +119,37 @@ export default function HomeScreen() {
     }
   };
 
-  const analyzeReport = async (imageBase64: string) => {
+  const pickPdf = async () => {
+    if (isAnalyzing) return;
+
+    try {
+      const result = await DocumentPicker.getDocumentAsync({
+        type: "application/pdf",
+        copyToCacheDirectory: true,
+      });
+      if (result.canceled) return;
+
+      const asset = result.assets[0];
+      if (asset.size && asset.size > MAX_PDF_BYTES) {
+        Alert.alert(
+          "File too large",
+          "Please choose a PDF smaller than 15 MB.",
+        );
+        return;
+      }
+
+      setIsAnalyzing(true);
+      setAnalyzedReport(null);
+      const base64 = await new File(asset.uri).base64();
+      await analyzeReport(base64);
+    } catch (error) {
+      console.error("Error picking PDF:", error);
+      Alert.alert("Error", "Failed to open the PDF. Please try again.");
+      setIsAnalyzing(false);
+    }
+  };
+
+  const analyzeReport = async (fileBase64: string) => {
     try {
       console.log("Backend URL:", BACKEND_URL);
       console.log("Sending analysis request...");
@@ -124,11 +157,11 @@ export default function HomeScreen() {
       const response = await api.post(
         `${BACKEND_URL}/api/analyze-report`,
         {
-          image_base64: imageBase64,
+          file_base64: fileBase64,
           language: showHindi ? "hindi" : "english",
         },
         {
-          timeout: 120000, // 2 minute timeout for AI analysis
+          timeout: 180000, // multi-page PDFs can take a while
         },
       );
 
@@ -333,6 +366,31 @@ export default function HomeScreen() {
             </Text>
           </View>
           <Ionicons name="chevron-forward" size={24} color="#8b5cf6" />
+        </TouchableOpacity>
+
+        <TouchableOpacity
+          style={[styles.scanButton, isAnalyzing && styles.scanButtonDisabled]}
+          onPress={pickPdf}
+          disabled={isAnalyzing}
+        >
+          <View style={[styles.scanButtonIcon, { backgroundColor: "#ec4899" }]}>
+            {isAnalyzing ? (
+              <ActivityIndicator size="small" color="#fff" />
+            ) : (
+              <Ionicons name="document-text" size={32} color="#fff" />
+            )}
+          </View>
+          <View style={styles.scanButtonText}>
+            <Text style={styles.scanButtonTitle}>
+              {showHindi ? "PDF अपलोड करें" : "Upload a PDF"}
+            </Text>
+            <Text style={styles.scanButtonSubtitle}>
+              {showHindi
+                ? "पहले 5 पेज का विश्लेषण होगा"
+                : "The first 5 pages are analyzed"}
+            </Text>
+          </View>
+          <Ionicons name="chevron-forward" size={24} color="#ec4899" />
         </TouchableOpacity>
       </View>
 

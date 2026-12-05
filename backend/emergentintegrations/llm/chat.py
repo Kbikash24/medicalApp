@@ -8,8 +8,9 @@ from typing import List, Optional
 
 class ImageContent:
     """Represents an image content to be sent to LLM"""
-    def __init__(self, image_base64: str):
+    def __init__(self, image_base64: str, mime_type: str = "image/jpeg"):
         self.image_base64 = image_base64
+        self.mime_type = mime_type
 
 
 class UserMessage:
@@ -54,7 +55,7 @@ class LlmChat:
                 content.append({
                     "type": "image_url",
                     "image_url": {
-                        "url": f"data:image/jpeg;base64,{image_content.image_base64}"
+                        "url": f"data:{image_content.mime_type};base64,{image_content.image_base64}"
                     }
                 })
                 
@@ -66,7 +67,7 @@ class LlmChat:
         response = await client.chat.completions.create(
             model=self.model,
             messages=messages,
-            max_tokens=4096
+            max_tokens=8192
         )
         
         return response.choices[0].message.content
