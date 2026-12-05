@@ -82,6 +82,21 @@ def test_changed_consent_version_requires_reaccept(client, monkeypatch):
     assert client.get("/api/consent", headers=a).json()["accepted"] is False
 
 
+def test_stats_counts_only_own_reports(client):
+    a = auth(client, "user_a")
+    b = auth(client, "user_b")
+
+    assert client.get("/api/stats").status_code == 401
+    assert client.get("/api/stats", headers=a).json() == {"reports_saved": 0}
+
+    client.post("/api/save-report", json=REPORT, headers=a)
+    client.post("/api/save-report", json=REPORT, headers=a)
+    client.post("/api/save-report", json=REPORT, headers=b)
+
+    assert client.get("/api/stats", headers=a).json() == {"reports_saved": 2}
+    assert client.get("/api/stats", headers=b).json() == {"reports_saved": 1}
+
+
 def test_delete_account_removes_only_own_data(client):
     a = auth(client, "user_a")
     b = auth(client, "user_b")

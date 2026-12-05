@@ -32,6 +32,7 @@ MEMORY_REPORTS = []
 # Bump when the disclaimer or privacy text changes so users are asked to accept again
 CONSENT_VERSION = "2026-12"
 MEMORY_CONSENTS: Dict[str, Dict[str, Any]] = {}
+MEMORY_PRESCRIPTIONS: list = []
 USE_MONGODB = False
 client = None
 db = None
@@ -486,6 +487,19 @@ class ConsentStatus(BaseModel):
     version: str
     accepted_at: Optional[datetime] = None
 
+@api_router.get("/stats")
+async def get_stats(user_id: str = Depends(get_current_user)):
+    """Lightweight counts for the home screen"""
+    if USE_MONGODB and db is not None:
+        try:
+            count = await db.reports.count_documents({"user_id": user_id})
+        except Exception as e:
+            logger.error(f"Failed to count reports: {e}")
+            raise HTTPException(status_code=500, detail="Could not load stats")
+    else:
+        count = sum(1 for r in MEMORY_REPORTS if r.user_id == user_id)
+    return {"reports_saved": count}
+
 @api_router.get("/consent", response_model=ConsentStatus)
 async def get_consent(user_id: str = Depends(get_current_user)):
     """Whether the user has accepted the current disclaimer and privacy notice"""
@@ -528,6 +542,7 @@ async def delete_account_data(user_id: str = Depends(get_current_user)):
     """Permanently delete every report and the consent record belonging to the user"""
     MEMORY_REPORTS[:] = [r for r in MEMORY_REPORTS if r.user_id != user_id]
     MEMORY_CONSENTS.pop(user_id, None)
+    MEMORY_PRESCRIPTIONS[:] = [p for p in MEMORY_PRESCRIPTIONS if p.user_id != user_id]
 
     deleted_reports = 0
     if USE_MONGODB and db is not None:
@@ -535,12 +550,232 @@ async def delete_account_data(user_id: str = Depends(get_current_user)):
             result = await db.reports.delete_many({"user_id": user_id})
             deleted_reports = result.deleted_count
             await db.consents.delete_many({"user_id": user_id})
+            await db.prescriptions.delete_many({"user_id": user_id})
         except Exception as e:
             logger.error(f"Failed to delete account data: {e}")
             raise HTTPException(status_code=500, detail="Could not delete your data. Please try again.")
 
     logger.info(f"Deleted account data for {user_id}: {deleted_reports} reports")
     return {"message": "Account data deleted", "deleted_reports": deleted_reports}
+
+# ---------------------------------------------------------------------------
+# Prescriptions
+# ---------------------------------------------------------------------------
+
+class Medicine(BaseModel):
+    name: str
+    dosage: str = ""
+    frequency: str = ""
+    duration: str = ""
+    timing: str = ""
+    purpose: str = ""
+    hindi_purpose: Optional[str] = None
+    instructions: str = ""
+    unclear: bool = False  # handwriting or print was hard to read
+
+class AnalyzedPrescription(BaseModel):
+    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
+    title: str = "Prescription"
+    doctor_name: Optional[str] = None
+    prescription_date: Optional[str] = None
+    diagnosis: Optional[str] = None
+    summary: str = ""
+    hindi_summary: Optional[str] = None
+    medicines: List[Medicine] = []
+    general_instructions: List[str] = []
+    hindi_instructions: Optional[List[str]] = None
+    warnings: List[str] = []
+    created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+
+class SavedPrescription(BaseModel):
+    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
+    user_id: str
+    prescription_data: AnalyzedPrescription
+    saved_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+
+PRESCRIPTION_PROMPT = """You read medical prescriptions (often handwritten) for Indian patients and explain them in simple language.
+
+You MUST respond ONLY with valid JSON in exactly this format:
+{
+    "title": "Short title, e.g. Prescription from Dr. Sharma",
+    "doctor_name": "Name as written, or null",
+    "prescription_date": "Date as written, or null",
+    "diagnosis": "Diagnosis or complaint if written, or null",
+    "summary": "2-3 sentence plain-English summary of what was prescribed",
+    "hindi_summary": "Hindi translation of the summary",
+    "medicines": [
+        {
+            "name": "Medicine name exactly as written",
+            "dosage": "e.g. 500 mg, or empty",
+            "frequency": "e.g. Twice a day, or empty",
+            "duration": "e.g. 5 days, or empty",
+            "timing": "e.g. After food, or empty",
+            "purpose": "What this kind of medicine is commonly used for, in simple words",
+            "hindi_purpose": "Hindi translation of the purpose",
+            "instructions": "Any extra instruction written for this medicine, or empty",
+            "unclear": false
+        }
+    ],
+    "general_instructions": ["Advice written on the prescription, e.g. drink plenty of water"],
+    "hindi_instructions": ["Hindi translations of the general instructions"],
+    "warnings": ["Anything the patient should double-check"]
+}
+
+RULES:
+- Copy medicine names, doses, frequency and duration exactly as written. NEVER add, remove, substitute or invent medicines or doses.
+- If a word or number is hard to read, give your best reading, set "unclear" to true for that medicine and add a warning asking the patient to confirm it with the doctor or pharmacist.
+- "purpose" is a general description of what this type of medicine is commonly used for. Do not diagnose the patient.
+- Expand common abbreviations: OD = once a day, BD/BID = twice a day, TDS/TID = three times a day, QID = four times a day, SOS = only if needed, AC = before food, PC = after food, HS = at bedtime.
+- If the image is not a prescription, return an empty "medicines" list and explain in "warnings".
+- Use null or empty strings for anything that is not written."""
+
+def _text(value: Any) -> str:
+    return "" if value is None else str(value).strip()
+
+def _text_list(value: Any) -> List[str]:
+    if not isinstance(value, list):
+        return []
+    return [_text(v) for v in value if _text(v)]
+
+def build_prescription(analysis: dict) -> AnalyzedPrescription:
+    """Turn the model's JSON into a validated prescription, tolerating missing or odd fields"""
+    medicines = []
+    for m in analysis.get("medicines") or []:
+        if not isinstance(m, dict) or not _text(m.get("name")):
+            continue
+        medicines.append(Medicine(
+            name=_text(m.get("name")),
+            dosage=_text(m.get("dosage")),
+            frequency=_text(m.get("frequency")),
+            duration=_text(m.get("duration")),
+            timing=_text(m.get("timing")),
+            purpose=_text(m.get("purpose")),
+            hindi_purpose=_text(m.get("hindi_purpose")) or None,
+            instructions=_text(m.get("instructions")),
+            unclear=bool(m.get("unclear", False)),
+        ))
+
+    return AnalyzedPrescription(
+        title=_text(analysis.get("title")) or "Prescription",
+        doctor_name=_text(analysis.get("doctor_name")) or None,
+        prescription_date=_text(analysis.get("prescription_date")) or None,
+        diagnosis=_text(analysis.get("diagnosis")) or None,
+        summary=_text(analysis.get("summary")),
+        hindi_summary=_text(analysis.get("hindi_summary")) or None,
+        medicines=medicines,
+        general_instructions=_text_list(analysis.get("general_instructions")),
+        hindi_instructions=_text_list(analysis.get("hindi_instructions")) or None,
+        warnings=_text_list(analysis.get("warnings")),
+    )
+
+async def analyze_prescription(pages: List[tuple], language: str = "english") -> dict:
+    """Read a prescription (one or more page images) with the vision model"""
+    api_key = os.environ.get('EMERGENT_LLM_KEY')
+    if not api_key:
+        raise HTTPException(status_code=500, detail="LLM API key not configured")
+
+    response = ""
+    try:
+        chat = LlmChat(
+            api_key=api_key,
+            session_id=str(uuid.uuid4()),
+            system_message=PRESCRIPTION_PROMPT
+        ).with_model("openai", "gpt-4.1-mini")
+
+        page_note = (
+            f"The prescription has {len(pages)} pages; treat them as one prescription. "
+            if len(pages) > 1
+            else ""
+        )
+        response = await chat.send_message(UserMessage(
+            text=f"Please read this prescription and answer in the JSON format. {page_note}Language preference: {language}",
+            file_contents=[ImageContent(image_base64=b64, mime_type=mime) for b64, mime in pages],
+        ))
+
+        cleaned = response.strip()
+        if cleaned.startswith("```json"):
+            cleaned = cleaned[7:]
+        if cleaned.startswith("```"):
+            cleaned = cleaned[3:]
+        if cleaned.endswith("```"):
+            cleaned = cleaned[:-3]
+        return json.loads(cleaned.strip())
+    except json.JSONDecodeError as e:
+        logger.error(f"Prescription JSON parsing error: {e}; response was: {response[:500]}")
+        raise HTTPException(status_code=500, detail="Failed to parse AI response")
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error analyzing prescription: {e}")
+        raise HTTPException(status_code=500, detail=f"Error analyzing prescription: {str(e)}")
+
+@api_router.post("/analyze-prescription", response_model=AnalyzedPrescription)
+async def analyze_prescription_endpoint(request: ReportAnalysisRequest, user_id: str = Depends(get_current_user)):
+    """Extract the medicines and instructions from a prescription image or PDF"""
+    payload = request.file_base64 or request.image_base64
+    if not payload:
+        raise HTTPException(status_code=400, detail="No file provided")
+
+    try:
+        pages = await run_in_threadpool(prepare_pages, payload)
+    except ReportFileError as e:
+        raise HTTPException(status_code=e.status_code, detail=e.detail)
+
+    analysis = await analyze_prescription(pages, request.language)
+    return build_prescription(analysis)
+
+@api_router.post("/save-prescription", response_model=SavedPrescription)
+async def save_prescription(prescription: AnalyzedPrescription, user_id: str = Depends(get_current_user)):
+    """Save an analyzed prescription for the current user"""
+    saved = SavedPrescription(user_id=user_id, prescription_data=prescription)
+
+    if USE_MONGODB and db is not None:
+        try:
+            await db.prescriptions.insert_one(saved.model_dump(mode="json"))
+        except Exception as e:
+            logger.error(f"Failed to save prescription: {e}")
+            raise HTTPException(status_code=500, detail="Could not save the prescription. Please try again.")
+    else:
+        MEMORY_PRESCRIPTIONS.append(saved)
+
+    return saved
+
+@api_router.get("/prescriptions", response_model=List[SavedPrescription])
+async def get_prescriptions(user_id: str = Depends(get_current_user)):
+    """All saved prescriptions of the current user, newest first"""
+    if USE_MONGODB and db is not None:
+        try:
+            docs = await db.prescriptions.find({"user_id": user_id}).sort("saved_at", -1).to_list(100)
+        except Exception as e:
+            logger.error(f"Failed to load prescriptions: {e}")
+            raise HTTPException(status_code=500, detail="Could not load prescriptions")
+        return [SavedPrescription(**{k: v for k, v in d.items() if k != "_id"}) for d in docs]
+
+    return sorted(
+        (p for p in MEMORY_PRESCRIPTIONS if p.user_id == user_id),
+        key=lambda p: p.saved_at,
+        reverse=True,
+    )
+
+@api_router.delete("/prescriptions/{prescription_id}")
+async def delete_prescription(prescription_id: str, user_id: str = Depends(get_current_user)):
+    """Delete one of the current user's saved prescriptions"""
+    if USE_MONGODB and db is not None:
+        try:
+            result = await db.prescriptions.delete_one({"user_id": user_id, "id": prescription_id})
+        except Exception as e:
+            logger.error(f"Failed to delete prescription: {e}")
+            raise HTTPException(status_code=500, detail="Could not delete the prescription")
+        deleted = result.deleted_count > 0
+    else:
+        match = next((p for p in MEMORY_PRESCRIPTIONS if p.id == prescription_id and p.user_id == user_id), None)
+        deleted = match is not None
+        if match:
+            MEMORY_PRESCRIPTIONS.remove(match)
+
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Prescription not found")
+    return {"message": "Prescription deleted"}
 
 # Include the router in the main app
 app.include_router(api_router)

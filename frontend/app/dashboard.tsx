@@ -13,6 +13,7 @@ import {
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import { api } from "../lib/api";
+import BottomNav from "../components/BottomNav";
 import { useRouter } from "expo-router";
 import { LineChart, BarChart, PieChart } from "react-native-gifted-charts";
 
@@ -839,7 +840,7 @@ export default function DashboardScreen() {
         <View style={styles.header}>
           <TouchableOpacity
             style={styles.backButton}
-            onPress={() => router.back()}
+            onPress={() => router.replace("/")}
           >
             <Ionicons name="arrow-back" size={24} color="#fff" />
           </TouchableOpacity>
@@ -920,7 +921,7 @@ export default function DashboardScreen() {
         {/* Scan More CTA */}
         <TouchableOpacity
           style={styles.scanMoreButton}
-          onPress={() => router.push("/")}
+          onPress={() => router.push("/scan")}
         >
           <Ionicons name="scan" size={20} color="#fff" />
           <Text style={styles.scanMoreText}>
@@ -930,6 +931,7 @@ export default function DashboardScreen() {
 
         <View style={{ height: 40 }} />
       </ScrollView>
+      <BottomNav showHindi={showHindi} />
     </SafeAreaView>
   );
 }

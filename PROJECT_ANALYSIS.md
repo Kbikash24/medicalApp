@@ -6,27 +6,28 @@ SvasthPlus lets a user photograph a medical report, has a vision LLM extract and
 
 ## 1. Current features
 
-| Area        | Feature                                                                                                         | Status                                          |
-| ----------- | --------------------------------------------------------------------------------------------------------------- | ----------------------------------------------- |
-| Auth        | Clerk sign-up / sign-in with email + password (email code verification)                                         | Implemented                                     |
-| Auth        | Phone OTP sign-up / sign-in (needs Clerk Phone enabled and SMS available)                                       | Implemented, untested on device                 |
-| Auth        | Google sign-in (native build only; hidden until Google client IDs are configured)                               | Implemented, needs credentials                  |
-| Auth        | Sign out; signed-out users can only reach the auth screens                                                      | Implemented                                     |
-| Scan        | Camera capture or gallery pick, base64 upload                                                                   | Working                                         |
-| Scan        | PDF upload; server renders the first 5 pages to images and analyzes them as one report (15 MB limit)            | Implemented                                     |
-| AI analysis | Vision LLM extracts parameter, value, unit, normal range, status, explanation                                   | Working                                         |
-| Language    | English and Hindi summary, explanations and tips                                                                | Working                                         |
-| Result view | Overall status, summary, parameter cards, health tips                                                           | Working                                         |
-| Save        | Save a report to MongoDB (in-memory fallback if Mongo is unavailable)                                           | Working                                         |
-| History     | List, open, delete saved reports; pull-to-refresh                                                               | Working                                         |
-| Dashboard   | Health score, parameter distribution pie, trend line charts, concerns, tips                                     | Working, simplistic logic                       |
-| Privacy     | Every report is stored with the owner's Clerk user id and only returned to that user                            | Implemented                                     |
-| Compliance  | Consent screen after sign-in (English / Hindi), recorded per user and per notice version                        | Implemented                                     |
-| Compliance  | "AI-generated, not medical advice" banner on every analysis and saved report                                    | Implemented                                     |
-| Account     | Account screen: delete all reports and the Clerk account, sign out, privacy notice                              | Implemented                                     |
-| Backend API | `/api/health`, `/analyze-report`, `/save-report`, `/reports`, `/reports/{id}` (GET, DELETE), `/compare-reports` | Working; all but `/health` and `/` require auth |
-| Delivery    | EAS Android APK builds, Render backend config                                                                   | Working                                         |
-| Branding    | SvasthPlus name, logo-based icon, adaptive icon and splash                                                      | Implemented                                     |
+| Area         | Feature                                                                                                                                                                                                      | Status                                          |
+| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------- |
+| Auth         | Clerk sign-up / sign-in with email + password (email code verification)                                                                                                                                      | Implemented                                     |
+| Auth         | Phone OTP sign-up / sign-in (needs Clerk Phone enabled and SMS available)                                                                                                                                    | Implemented, untested on device                 |
+| Auth         | Google sign-in (native build only; hidden until Google client IDs are configured)                                                                                                                            | Implemented, needs credentials                  |
+| Auth         | Sign out; signed-out users can only reach the auth screens                                                                                                                                                   | Implemented                                     |
+| Scan         | Camera capture or gallery pick, base64 upload                                                                                                                                                                | Working                                         |
+| Scan         | PDF upload; server renders the first 5 pages to images and analyzes them as one report (15 MB limit)                                                                                                         | Implemented                                     |
+| Prescription | Scan a prescription (camera, gallery, PDF): medicines with dose, frequency, duration, timing and plain-language purpose in English and Hindi; unclear handwriting is flagged; save, list and delete per user | Implemented, untested on device                 |
+| AI analysis  | Vision LLM extracts parameter, value, unit, normal range, status, explanation                                                                                                                                | Working                                         |
+| Language     | English and Hindi summary, explanations and tips                                                                                                                                                             | Working                                         |
+| Result view  | Overall status, summary, parameter cards, health tips                                                                                                                                                        | Working                                         |
+| Save         | Save a report to MongoDB (in-memory fallback if Mongo is unavailable)                                                                                                                                        | Working                                         |
+| History      | List, open, delete saved reports; pull-to-refresh                                                                                                                                                            | Working                                         |
+| Dashboard    | Health score, parameter distribution pie, trend line charts, concerns, tips                                                                                                                                  | Working, simplistic logic                       |
+| Privacy      | Every report is stored with the owner's Clerk user id and only returned to that user                                                                                                                         | Implemented                                     |
+| Compliance   | Consent screen after sign-in (English / Hindi), recorded per user and per notice version                                                                                                                     | Implemented                                     |
+| Compliance   | "AI-generated, not medical advice" banner on every analysis and saved report                                                                                                                                 | Implemented                                     |
+| Account      | Account screen: delete all reports and the Clerk account, sign out, privacy notice                                                                                                                           | Implemented                                     |
+| Backend API  | `/api/health`, `/analyze-report`, `/save-report`, `/reports`, `/reports/{id}` (GET, DELETE), `/compare-reports`                                                                                              | Working; all but `/health` and `/` require auth |
+| Delivery     | EAS Android APK builds, Render backend config                                                                                                                                                                | Working                                         |
+| Branding     | SvasthPlus name, logo-based icon, adaptive icon and splash                                                                                                                                                   | Implemented                                     |
 
 ## 2. Current architecture
 
@@ -46,7 +47,8 @@ flowchart LR
 - Expo SDK 58, React Native 0.88, React 19.3, expo-router, `@clerk/expo`, axios, react-native-gifted-charts.
 - `app/_layout.tsx` wraps the app in `ClerkProvider` and uses `Stack.Protected` to separate signed-in and signed-out routes.
 - `lib/api.ts` is an axios instance whose interceptor attaches `Authorization: Bearer <Clerk token>`.
-- Screens: `index.tsx` (scan and result), `history.tsx`, `dashboard.tsx`, `sign-in.tsx`, `sign-up.tsx`.
+- Screens: `index.tsx` (Home: greeting, stats, quick actions), `scan.tsx` (scan/upload and result), `history.tsx`, `dashboard.tsx` (Insights), `account.tsx` (Profile), `consent.tsx`, `sign-in.tsx`, `sign-up.tsx`.
+- `components/BottomNav.tsx` is the bottom navigation (Home, Reports, Medicines, Insights, Profile); features not built yet (Medicines, Ask AI, Track Health, Notifications) show a "Soon" badge and a coming-soon message.
 - Shared auth pieces: `components/AuthMethodToggle.tsx`, `components/GoogleSignInButton.tsx` (+ `...Native.tsx`), `lib/authStyles.ts`, `lib/phone.ts`.
 - `app.config.js` passes Google client IDs into `extra` for EAS builds.
 

@@ -14,6 +14,7 @@ import {
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { api } from "../lib/api";
+import BottomNav from "../components/BottomNav";
 import { authStyles as s } from "../lib/authStyles";
 import { consentKey } from "../lib/consent";
 import { legal } from "../lib/legal";
@@ -75,7 +76,10 @@ export default function AccountScreen() {
     <SafeAreaView style={s.container}>
       <ScrollView contentContainerStyle={styles.content}>
         <View style={styles.header}>
-          <Pressable style={styles.backButton} onPress={() => router.back()}>
+          <Pressable
+            style={styles.backButton}
+            onPress={() => router.replace("/")}
+          >
             <Ionicons name="arrow-back" size={24} color="#fff" />
           </Pressable>
           <Text style={styles.headerTitle}>Account</Text>
@@ -116,6 +120,7 @@ export default function AccountScreen() {
           )}
         </Pressable>
       </ScrollView>
+      <BottomNav />
     </SafeAreaView>
   );
 }

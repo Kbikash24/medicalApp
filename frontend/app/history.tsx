@@ -13,6 +13,7 @@ import {
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import { api } from "../lib/api";
+import BottomNav from "../components/BottomNav";
 import DisclaimerBanner from "../components/DisclaimerBanner";
 import { useRouter } from "expo-router";
 
@@ -362,7 +363,7 @@ export default function HistoryScreen() {
       <View style={styles.listHeader}>
         <TouchableOpacity
           style={styles.backButton}
-          onPress={() => router.back()}
+          onPress={() => router.replace("/")}
         >
           <Ionicons name="arrow-back" size={24} color="#fff" />
         </TouchableOpacity>
@@ -379,7 +380,7 @@ export default function HistoryScreen() {
           </Text>
           <TouchableOpacity
             style={styles.scanNowButton}
-            onPress={() => router.back()}
+            onPress={() => router.push("/scan")}
           >
             <Ionicons name="scan" size={20} color="#fff" />
             <Text style={styles.scanNowButtonText}>Scan Now</Text>
@@ -478,6 +479,7 @@ export default function HistoryScreen() {
     <SafeAreaView style={styles.container}>
       <StatusBar barStyle="light-content" />
       {selectedReport ? renderReportDetail() : renderReportsList()}
+      {!selectedReport && <BottomNav showHindi={showHindi} />}
     </SafeAreaView>
   );
 }

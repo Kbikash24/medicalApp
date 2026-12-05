@@ -84,6 +84,8 @@ function RootNavigator() {
       >
         <Stack.Protected guard={!!isSignedIn && consent === "accepted"}>
           <Stack.Screen name="index" />
+          <Stack.Screen name="scan" />
+          <Stack.Screen name="prescription" />
           <Stack.Screen name="history" />
           <Stack.Screen name="dashboard" />
           <Stack.Screen name="account" />
