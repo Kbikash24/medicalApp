@@ -4,7 +4,7 @@ import React from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import { comingSoon } from "../lib/comingSoon";
 
-type Route = "/" | "/history" | "/dashboard" | "/account";
+type Route = "/" | "/history" | "/medicines" | "/dashboard" | "/account";
 
 const ITEMS: {
   label: string;
@@ -27,6 +27,7 @@ const ITEMS: {
   {
     label: "Medicines",
     hindi: "दवाइयाँ",
+    route: "/medicines",
     icon: (c) => <MaterialCommunityIcons name="pill" size={22} color={c} />,
   },
   {

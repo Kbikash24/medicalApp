@@ -8,6 +8,9 @@ import { ActivityIndicator, View } from "react-native";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { api, setTokenGetter } from "../lib/api";
 import { ConsentContext, consentKey } from "../lib/consent";
+import { cancelAllReminders, initReminders } from "../lib/reminders";
+
+initReminders();
 
 const publishableKey = process.env.EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY!;
 const BACKEND_URL = process.env.EXPO_PUBLIC_BACKEND_URL || "";
@@ -26,6 +29,8 @@ function RootNavigator() {
     if (!isLoaded) return;
     if (!isSignedIn || !userId) {
       setConsent("unknown");
+      // Reminders belong to the signed-in user; don't leave them on a shared phone
+      if (!isSignedIn) cancelAllReminders();
       return;
     }
 
@@ -86,6 +91,7 @@ function RootNavigator() {
           <Stack.Screen name="index" />
           <Stack.Screen name="scan" />
           <Stack.Screen name="prescription" />
+          <Stack.Screen name="medicines" />
           <Stack.Screen name="history" />
           <Stack.Screen name="dashboard" />
           <Stack.Screen name="account" />

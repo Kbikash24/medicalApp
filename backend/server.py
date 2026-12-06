@@ -9,10 +9,12 @@ import os
 import certifi
 import logging
 from pathlib import Path
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from typing import List, Optional, Dict, Any
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timezone, date as DateType, timedelta
+import re
+from medication_schedule import times_from_frequency, duration_days, end_date_for
 import base64
 import json
 from emergentintegrations.llm.chat import LlmChat, UserMessage, ImageContent
@@ -34,6 +36,8 @@ MEMORY_REPORTS = []
 CONSENT_VERSION = "2026-12"
 MEMORY_CONSENTS: Dict[str, Dict[str, Any]] = {}
 MEMORY_PRESCRIPTIONS: list = []
+MEMORY_MEDICATIONS: list = []
+MEMORY_DOSES: list = []
 USE_MONGODB = False
 client = None
 db = None
@@ -511,8 +515,9 @@ class ConsentStatus(BaseModel):
     accepted_at: Optional[datetime] = None
 
 @api_router.get("/stats")
-async def get_stats(user_id: str = Depends(get_current_user)):
-    """Lightweight counts for the home screen"""
+async def get_stats(date: Optional[str] = None, user_id: str = Depends(get_current_user)):
+    """Lightweight counts for the home screen; `date` is the user's local day (YYYY-MM-DD)"""
+    today = _parse_date(date) if date else datetime.now(timezone.utc).date()
     if USE_MONGODB and db is not None:
         try:
             count = await db.reports.count_documents({"user_id": user_id})
@@ -521,7 +526,10 @@ async def get_stats(user_id: str = Depends(get_current_user)):
             raise HTTPException(status_code=500, detail="Could not load stats")
     else:
         count = sum(1 for r in MEMORY_REPORTS if r.user_id == user_id)
-    return {"reports_saved": count}
+
+    medications = await _med_find_all(user_id)
+    active = sum(1 for m in medications if _is_current(m, today))
+    return {"reports_saved": count, "active_medicines": active}
 
 @api_router.get("/consent", response_model=ConsentStatus)
 async def get_consent(user_id: str = Depends(get_current_user)):
@@ -566,6 +574,8 @@ async def delete_account_data(user_id: str = Depends(get_current_user)):
     MEMORY_REPORTS[:] = [r for r in MEMORY_REPORTS if r.user_id != user_id]
     MEMORY_CONSENTS.pop(user_id, None)
     MEMORY_PRESCRIPTIONS[:] = [p for p in MEMORY_PRESCRIPTIONS if p.user_id != user_id]
+    MEMORY_MEDICATIONS[:] = [m for m in MEMORY_MEDICATIONS if m.user_id != user_id]
+    MEMORY_DOSES[:] = [d for d in MEMORY_DOSES if d["user_id"] != user_id]
 
     deleted_reports = 0
     if USE_MONGODB and db is not None:
@@ -574,6 +584,8 @@ async def delete_account_data(user_id: str = Depends(get_current_user)):
             deleted_reports = result.deleted_count
             await db.consents.delete_many({"user_id": user_id})
             await db.prescriptions.delete_many({"user_id": user_id})
+            await db.medications.delete_many({"user_id": user_id})
+            await db.dose_logs.delete_many({"user_id": user_id})
         except Exception as e:
             logger.error(f"Failed to delete account data: {e}")
             raise HTTPException(status_code=500, detail="Could not delete your data. Please try again.")
@@ -800,6 +812,260 @@ async def delete_prescription(prescription_id: str, user_id: str = Depends(get_c
         raise HTTPException(status_code=404, detail="Prescription not found")
     return {"message": "Prescription deleted"}
 
+# ---------------------------------------------------------------------------
+# Medications: schedules and daily dose tracking
+# ---------------------------------------------------------------------------
+
+TIME_RE = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
+
+def _parse_date(value: str) -> DateType:
+    try:
+        return DateType.fromisoformat(value)
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="Dates must look like YYYY-MM-DD")
+
+def _check_date(value: Optional[str]) -> Optional[str]:
+    if value is not None:
+        DateType.fromisoformat(value)  # a ValueError becomes a 422 validation error
+    return value
+
+def _check_times(value: List[str]) -> List[str]:
+    for t in value:
+        if not TIME_RE.match(t):
+            raise ValueError("Times must look like HH:MM (24-hour)")
+    return sorted(set(value))
+
+class Medication(BaseModel):
+    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
+    name: str
+    dosage: str = ""
+    instructions: str = ""
+    times: List[str] = []  # reminder times, 24-hour HH:MM; empty means "as needed"
+    start_date: str
+    end_date: Optional[str] = None
+    active: bool = True
+    source_prescription_id: Optional[str] = None
+    created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+
+class MedicationDoc(Medication):
+    user_id: str
+
+class MedicationCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=100)
+    dosage: str = Field("", max_length=100)
+    instructions: str = Field("", max_length=200)
+    times: List[str] = Field(default_factory=list, max_length=6)
+    start_date: Optional[str] = None
+    end_date: Optional[str] = None
+    duration_days: Optional[int] = Field(None, ge=1, le=365)
+
+    _times = field_validator("times")(_check_times)
+    _dates = field_validator("start_date", "end_date")(_check_date)
+
+class MedicationUpdate(BaseModel):
+    name: Optional[str] = Field(None, min_length=1, max_length=100)
+    dosage: Optional[str] = Field(None, max_length=100)
+    instructions: Optional[str] = Field(None, max_length=200)
+    times: Optional[List[str]] = Field(None, max_length=6)
+    end_date: Optional[str] = None  # send null to remove the end date
+    active: Optional[bool] = None
+
+    @field_validator("times")
+    @classmethod
+    def _times(cls, value):
+        return None if value is None else _check_times(value)
+
+    _dates = field_validator("end_date")(_check_date)
+
+class FromPrescriptionRequest(BaseModel):
+    start_date: Optional[str] = None
+
+    _dates = field_validator("start_date")(_check_date)
+
+class DoseRequest(BaseModel):
+    date: str
+    time: str
+    taken: bool = True
+
+    _dates = field_validator("date")(_check_date)
+
+    @field_validator("time")
+    @classmethod
+    def _time(cls, value):
+        if not TIME_RE.match(value):
+            raise ValueError("Time must look like HH:MM (24-hour)")
+        return value
+
+def _is_current(med: MedicationDoc, today: DateType) -> bool:
+    """Active, started, and not past its end date"""
+    if not med.active or DateType.fromisoformat(med.start_date) > today:
+        return False
+    return med.end_date is None or DateType.fromisoformat(med.end_date) >= today
+
+async def _med_find_all(user_id: str) -> List[MedicationDoc]:
+    if USE_MONGODB and db is not None:
+        docs = await db.medications.find({"user_id": user_id}).to_list(500)
+        meds = [MedicationDoc(**{k: v for k, v in d.items() if k != "_id"}) for d in docs]
+    else:
+        meds = [m for m in MEMORY_MEDICATIONS if m.user_id == user_id]
+    return sorted(meds, key=lambda m: (not m.active, m.name.lower()))
+
+async def _med_find_one(user_id: str, med_id: str) -> Optional[MedicationDoc]:
+    if USE_MONGODB and db is not None:
+        doc = await db.medications.find_one({"user_id": user_id, "id": med_id})
+        return MedicationDoc(**{k: v for k, v in doc.items() if k != "_id"}) if doc else None
+    return next((m for m in MEMORY_MEDICATIONS if m.id == med_id and m.user_id == user_id), None)
+
+async def _med_insert(med: MedicationDoc) -> None:
+    if USE_MONGODB and db is not None:
+        await db.medications.insert_one(med.model_dump(mode="json"))
+    else:
+        MEMORY_MEDICATIONS.append(med)
+
+async def _med_update(med: MedicationDoc, fields: dict) -> MedicationDoc:
+    updated = med.model_copy(update=fields)
+    if USE_MONGODB and db is not None:
+        await db.medications.update_one({"user_id": med.user_id, "id": med.id}, {"$set": fields})
+    else:
+        MEMORY_MEDICATIONS[MEMORY_MEDICATIONS.index(med)] = updated
+    return updated
+
+async def _med_delete(user_id: str, med_id: str) -> bool:
+    if USE_MONGODB and db is not None:
+        result = await db.medications.delete_one({"user_id": user_id, "id": med_id})
+        await db.dose_logs.delete_many({"user_id": user_id, "medication_id": med_id})
+        return result.deleted_count > 0
+    med = await _med_find_one(user_id, med_id)
+    if med is None:
+        return False
+    MEMORY_MEDICATIONS.remove(med)
+    MEMORY_DOSES[:] = [d for d in MEMORY_DOSES if not (d["user_id"] == user_id and d["medication_id"] == med_id)]
+    return True
+
+def _med_out(med: MedicationDoc) -> Medication:
+    return Medication(**med.model_dump(exclude={"user_id"}))
+
+@api_router.get("/medications", response_model=List[Medication])
+async def list_medications(user_id: str = Depends(get_current_user)):
+    """All medications of the current user, active ones first"""
+    return [_med_out(m) for m in await _med_find_all(user_id)]
+
+@api_router.post("/medications", response_model=Medication)
+async def create_medication(request: MedicationCreate, user_id: str = Depends(get_current_user)):
+    """Add a medicine with its reminder times and optional end date"""
+    start = request.start_date or datetime.now(timezone.utc).date().isoformat()
+    end = request.end_date
+    if end is None and request.duration_days:
+        end = end_date_for(DateType.fromisoformat(start), request.duration_days).isoformat()
+    if end is not None and end < start:
+        raise HTTPException(status_code=400, detail="The end date is before the start date")
+
+    med = MedicationDoc(
+        user_id=user_id,
+        name=request.name.strip(),
+        dosage=request.dosage.strip(),
+        instructions=request.instructions.strip(),
+        times=request.times,
+        start_date=start,
+        end_date=end,
+    )
+    await _med_insert(med)
+    return _med_out(med)
+
+@api_router.patch("/medications/{medication_id}", response_model=Medication)
+async def update_medication(medication_id: str, request: MedicationUpdate, user_id: str = Depends(get_current_user)):
+    """Change a medicine's name, dose, times, end date or active state"""
+    med = await _med_find_one(user_id, medication_id)
+    if med is None:
+        raise HTTPException(status_code=404, detail="Medication not found")
+
+    fields = request.model_dump(exclude_unset=True)
+    for key in ("name", "dosage", "instructions", "times", "active"):
+        if fields.get(key) is None:
+            fields.pop(key, None)  # only end_date may be cleared with null
+    if fields.get("end_date") and fields["end_date"] < med.start_date:
+        raise HTTPException(status_code=400, detail="The end date is before the start date")
+
+    updated = await _med_update(med, fields) if fields else med
+    return _med_out(updated)
+
+@api_router.delete("/medications/{medication_id}")
+async def delete_medication(medication_id: str, user_id: str = Depends(get_current_user)):
+    """Delete a medicine and its dose history"""
+    if not await _med_delete(user_id, medication_id):
+        raise HTTPException(status_code=404, detail="Medication not found")
+    return {"message": "Medication deleted"}
+
+@api_router.post("/medications/from-prescription/{prescription_id}", response_model=List[Medication])
+async def add_from_prescription(
+    prescription_id: str,
+    request: FromPrescriptionRequest = FromPrescriptionRequest(),
+    user_id: str = Depends(get_current_user),
+):
+    """Create medications from a saved prescription; medicines already imported from it are skipped"""
+    if USE_MONGODB and db is not None:
+        doc = await db.prescriptions.find_one({"user_id": user_id, "id": prescription_id})
+        prescription = SavedPrescription(**{k: v for k, v in doc.items() if k != "_id"}) if doc else None
+    else:
+        prescription = next((p for p in MEMORY_PRESCRIPTIONS if p.id == prescription_id and p.user_id == user_id), None)
+    if prescription is None:
+        raise HTTPException(status_code=404, detail="Prescription not found")
+
+    start = DateType.fromisoformat(request.start_date) if request.start_date else datetime.now(timezone.utc).date()
+    existing = {m.name.lower() for m in await _med_find_all(user_id) if m.source_prescription_id == prescription_id}
+
+    created = []
+    for medicine in prescription.prescription_data.medicines:
+        if medicine.name.lower() in existing:
+            continue
+        end = end_date_for(start, duration_days(medicine.duration))
+        med = MedicationDoc(
+            user_id=user_id,
+            name=medicine.name,
+            dosage=medicine.dosage,
+            instructions=", ".join(x for x in (medicine.timing, medicine.instructions) if x),
+            times=times_from_frequency(medicine.frequency),
+            start_date=start.isoformat(),
+            end_date=end.isoformat() if end else None,
+            source_prescription_id=prescription_id,
+        )
+        await _med_insert(med)
+        created.append(_med_out(med))
+    return created
+
+@api_router.put("/medications/{medication_id}/doses")
+async def set_dose(medication_id: str, request: DoseRequest, user_id: str = Depends(get_current_user)):
+    """Mark one scheduled dose as taken (or undo it)"""
+    if await _med_find_one(user_id, medication_id) is None:
+        raise HTTPException(status_code=404, detail="Medication not found")
+
+    key = {"user_id": user_id, "medication_id": medication_id, "date": request.date, "time": request.time}
+    if USE_MONGODB and db is not None:
+        if request.taken:
+            await db.dose_logs.update_one(
+                key, {"$set": {**key, "taken_at": datetime.now(timezone.utc).isoformat()}}, upsert=True
+            )
+        else:
+            await db.dose_logs.delete_one(key)
+    else:
+        MEMORY_DOSES[:] = [d for d in MEMORY_DOSES if not all(d[k] == v for k, v in key.items())]
+        if request.taken:
+            MEMORY_DOSES.append({**key, "taken_at": datetime.now(timezone.utc).isoformat()})
+    return {"taken": request.taken}
+
+@api_router.get("/doses")
+async def get_doses(date: str, user_id: str = Depends(get_current_user)):
+    """Doses marked as taken on a given day"""
+    _parse_date(date)
+    if USE_MONGODB and db is not None:
+        docs = await db.dose_logs.find({"user_id": user_id, "date": date}).to_list(500)
+        return [{"medication_id": d["medication_id"], "time": d["time"]} for d in docs]
+    return [
+        {"medication_id": d["medication_id"], "time": d["time"]}
+        for d in MEMORY_DOSES
+        if d["user_id"] == user_id and d["date"] == date
+    ]
+
 # Include the router in the main app
 app.include_router(api_router)
 
@@ -815,6 +1081,11 @@ async def startup_db():
         await db.prescriptions.create_index([("user_id", 1), ("saved_at", -1)])
         await db.prescriptions.create_index([("user_id", 1), ("id", 1)])
         await db.consents.create_index("user_id", unique=True)
+        await db.medications.create_index([("user_id", 1), ("id", 1)])
+        await db.dose_logs.create_index([("user_id", 1), ("date", 1)])
+        await db.dose_logs.create_index(
+            [("user_id", 1), ("medication_id", 1), ("date", 1), ("time", 1)], unique=True
+        )
         logger.info(f"MongoDB connected (database: {db.name})")
     except Exception as e:
         logger.error(f"MongoDB startup check failed: {type(e).__name__}: {e}")

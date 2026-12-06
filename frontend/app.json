@@ -50,6 +50,7 @@
       "expo-status-bar",
       "@clerk/expo",
       "expo-secure-store",
+      "expo-notifications",
       "@clerk/expo-google-signin"
     ],
     "experiments": {

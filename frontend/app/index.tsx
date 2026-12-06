@@ -6,6 +6,7 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import BottomNav from "../components/BottomNav";
 import SoonBadge from "../components/SoonBadge";
 import { api } from "../lib/api";
+import { localDateKey } from "../lib/medication";
 import { comingSoon } from "../lib/comingSoon";
 
 const BACKEND_URL = process.env.EXPO_PUBLIC_BACKEND_URL || "";
@@ -21,17 +22,25 @@ export default function HomeScreen() {
   const router = useRouter();
   const [showHindi, setShowHindi] = useState(false);
   const [reportCount, setReportCount] = useState<number | null>(null);
+  const [medicineCount, setMedicineCount] = useState<number | null>(null);
 
   useFocusEffect(
     useCallback(() => {
       let active = true;
       api
-        .get(`${BACKEND_URL}/api/stats`, { timeout: 60000 })
+        .get(`${BACKEND_URL}/api/stats`, {
+          params: { date: localDateKey() },
+          timeout: 60000,
+        })
         .then((response) => {
-          if (active) setReportCount(response.data.reports_saved);
+          if (!active) return;
+          setReportCount(response.data.reports_saved);
+          setMedicineCount(response.data.active_medicines);
         })
         .catch(() => {
-          if (active) setReportCount(null);
+          if (!active) return;
+          setReportCount(null);
+          setMedicineCount(null);
         });
       return () => {
         active = false;
@@ -124,13 +133,14 @@ export default function HomeScreen() {
 
           <Pressable
             style={[styles.statCard, styles.statBlue]}
-            onPress={() => comingSoon(t("Medicines", "दवाइयाँ"), showHindi)}
+            onPress={() => router.replace("/medicines")}
           >
             <View style={styles.statTop}>
               <MaterialCommunityIcons name="pill" size={22} color="#60a5fa" />
-              <SoonBadge hindi={showHindi} />
             </View>
-            <Text style={[styles.statNumber, { color: "#60a5fa" }]}>–</Text>
+            <Text style={[styles.statNumber, { color: "#60a5fa" }]}>
+              {medicineCount ?? "–"}
+            </Text>
             <Text style={styles.statLabel}>
               {t("Active medicines", "सक्रिय दवाइयाँ")}
             </Text>

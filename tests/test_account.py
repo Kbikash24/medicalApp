@@ -87,14 +87,14 @@ def test_stats_counts_only_own_reports(client):
     b = auth(client, "user_b")
 
     assert client.get("/api/stats").status_code == 401
-    assert client.get("/api/stats", headers=a).json() == {"reports_saved": 0}
+    assert client.get("/api/stats", headers=a).json()["reports_saved"] == 0
 
     client.post("/api/save-report", json=REPORT, headers=a)
     client.post("/api/save-report", json=REPORT, headers=a)
     client.post("/api/save-report", json=REPORT, headers=b)
 
-    assert client.get("/api/stats", headers=a).json() == {"reports_saved": 2}
-    assert client.get("/api/stats", headers=b).json() == {"reports_saved": 1}
+    assert client.get("/api/stats", headers=a).json()["reports_saved"] == 2
+    assert client.get("/api/stats", headers=b).json()["reports_saved"] == 1
 
 
 def test_delete_account_removes_only_own_data(client):
