@@ -140,6 +140,25 @@ def test_failed_load_and_delete_are_errors(client, monkeypatch):
     assert client.delete("/api/reports/some-id").status_code == 500
 
 
+def test_a_hung_database_cannot_block_startup_forever(monkeypatch):
+    class HangingClient:
+        class admin:
+            @staticmethod
+            async def command(*args, **kwargs):
+                await asyncio.sleep(30)
+
+    monkeypatch.setattr(server, "USE_MONGODB", True)
+    monkeypatch.setattr(server, "client", HangingClient())
+    monkeypatch.setattr(server, "db", BrokenDb())
+    monkeypatch.setattr(server, "STARTUP_DB_TIMEOUT", 0.1)
+
+    monkeypatch.setattr(server, "REQUIRE_DATABASE", True)
+    with pytest.raises(asyncio.TimeoutError):
+        asyncio.run(server.startup_db())
+
+    assert "did not answer" in server.describe_database_error(asyncio.TimeoutError())
+
+
 def test_startup_fails_fast_when_database_is_required_but_down(monkeypatch):
     class DownClient:
         class admin:

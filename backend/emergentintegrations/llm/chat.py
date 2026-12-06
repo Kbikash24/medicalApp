@@ -1,7 +1,6 @@
 """
 Mock implementation of emergentintegrations.llm.chat module using OpenAI directly
 """
-import openai
 import base64
 from typing import List, Optional
 
@@ -38,6 +37,8 @@ class LlmChat:
         
     async def send_message(self, message: UserMessage) -> str:
         """Send message to OpenAI and return response"""
+        import openai  # imported here: it is slow to load and only analysis needs it
+
         client = openai.AsyncOpenAI(api_key=self.api_key)
         
         # Build messages

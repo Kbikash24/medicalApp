@@ -1,3 +1,7 @@
+import time
+_BOOT_STARTED = time.monotonic()
+
+import asyncio
 from fastapi import FastAPI, APIRouter, HTTPException, Depends, Header
 from dotenv import load_dotenv
 from starlette.middleware.cors import CORSMiddleware
@@ -46,10 +50,15 @@ db = None
 # server from starting, instead of quietly keeping data in memory.
 REQUIRE_DATABASE = os.environ.get('REQUIRE_DATABASE', '').lower() in ('1', 'true', 'yes')
 
+# The port only opens after startup finishes, so a hung database must not block it for long
+STARTUP_DB_TIMEOUT = 25.0
+
 def describe_database_error(error: Exception) -> str:
     """A plain-language likely cause for a failed database connection (never includes the URL)"""
     name = type(error).__name__
     text = str(error).lower()
+    if isinstance(error, asyncio.TimeoutError):
+        return f"The database did not answer within {STARTUP_DB_TIMEOUT:.0f} seconds. In Atlas, allow 0.0.0.0/0 under Network Access and make sure the cluster is not paused."
     if "bad auth" in text or "authentication failed" in text:
         return "Atlas rejected the username or password in MONGO_URL. Check the password (URL-encode special characters) and that the database user exists."
     if name == "ServerSelectionTimeoutError":
@@ -1086,23 +1095,27 @@ async def get_doses(date: str, user_id: str = Depends(get_current_user)):
 app.include_router(api_router)
 
 
+async def _prepare_database():
+    await client.admin.command("ping")
+    await db.reports.create_index([("user_id", 1), ("saved_at", -1)])
+    await db.reports.create_index([("user_id", 1), ("id", 1)])
+    await db.prescriptions.create_index([("user_id", 1), ("saved_at", -1)])
+    await db.prescriptions.create_index([("user_id", 1), ("id", 1)])
+    await db.consents.create_index("user_id", unique=True)
+    await db.medications.create_index([("user_id", 1), ("id", 1)])
+    await db.dose_logs.create_index([("user_id", 1), ("date", 1)])
+    await db.dose_logs.create_index(
+        [("user_id", 1), ("medication_id", 1), ("date", 1), ("time", 1)], unique=True
+    )
+
 @app.on_event("startup")
 async def startup_db():
     """Verify the database is reachable and create indexes"""
+    logger.info(f"Application loaded in {time.monotonic() - _BOOT_STARTED:.1f}s")
     if not USE_MONGODB:
         return
     try:
-        await client.admin.command("ping")
-        await db.reports.create_index([("user_id", 1), ("saved_at", -1)])
-        await db.reports.create_index([("user_id", 1), ("id", 1)])
-        await db.prescriptions.create_index([("user_id", 1), ("saved_at", -1)])
-        await db.prescriptions.create_index([("user_id", 1), ("id", 1)])
-        await db.consents.create_index("user_id", unique=True)
-        await db.medications.create_index([("user_id", 1), ("id", 1)])
-        await db.dose_logs.create_index([("user_id", 1), ("date", 1)])
-        await db.dose_logs.create_index(
-            [("user_id", 1), ("medication_id", 1), ("date", 1), ("time", 1)], unique=True
-        )
+        await asyncio.wait_for(_prepare_database(), timeout=STARTUP_DB_TIMEOUT)
         logger.info(f"MongoDB connected (database: {db.name})")
     except Exception as e:
         logger.error(f"MongoDB startup check failed ({type(e).__name__}): {describe_database_error(e)}")
