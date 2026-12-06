@@ -77,3 +77,16 @@ export function dosesForDay(meds: Medication[], today: string): DoseSlot[] {
 
 export const doseKey = (medicationId: string, time: string) =>
   `${medicationId}|${time}`;
+
+/** Today's doses whose time has passed without being marked taken. */
+export function missedDoses(
+  meds: Medication[],
+  taken: Set<string>,
+  now: Date = new Date(),
+): DoseSlot[] {
+  const clock = `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
+  return dosesForDay(meds, localDateKey(now)).filter(
+    (slot) =>
+      slot.time < clock && !taken.has(doseKey(slot.medication.id, slot.time)),
+  );
+}

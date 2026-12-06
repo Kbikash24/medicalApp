@@ -6,7 +6,7 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import BottomNav from "../components/BottomNav";
 import SoonBadge from "../components/SoonBadge";
 import { api } from "../lib/api";
-import { localDateKey } from "../lib/medication";
+import { doseKey, localDateKey, missedDoses } from "../lib/medication";
 import { comingSoon } from "../lib/comingSoon";
 
 const BACKEND_URL = process.env.EXPO_PUBLIC_BACKEND_URL || "";
@@ -23,6 +23,36 @@ export default function HomeScreen() {
   const [showHindi, setShowHindi] = useState(false);
   const [reportCount, setReportCount] = useState<number | null>(null);
   const [medicineCount, setMedicineCount] = useState<number | null>(null);
+  const [missedCount, setMissedCount] = useState(0);
+
+  useFocusEffect(
+    useCallback(() => {
+      let active = true;
+      Promise.all([
+        api.get(`${BACKEND_URL}/api/medications`, { timeout: 60000 }),
+        api.get(`${BACKEND_URL}/api/doses`, {
+          params: { date: localDateKey() },
+          timeout: 60000,
+        }),
+      ])
+        .then(([medsResponse, dosesResponse]) => {
+          if (!active) return;
+          const taken = new Set<string>(
+            dosesResponse.data.map(
+              (d: { medication_id: string; time: string }) =>
+                doseKey(d.medication_id, d.time),
+            ),
+          );
+          setMissedCount(missedDoses(medsResponse.data, taken).length);
+        })
+        .catch(() => {
+          if (active) setMissedCount(0);
+        });
+      return () => {
+        active = false;
+      };
+    }, []),
+  );
 
   useFocusEffect(
     useCallback(() => {
@@ -99,15 +129,14 @@ export default function HomeScreen() {
             </Pressable>
             <Pressable
               hitSlop={10}
-              onPress={() =>
-                comingSoon(t("Notifications", "सूचनाएँ"), showHindi)
-              }
+              onPress={() => router.push("/notifications")}
             >
               <Ionicons
                 name="notifications-outline"
                 size={24}
                 color="#e5e7eb"
               />
+              {missedCount > 0 && <View style={styles.bellDot} />}
             </Pressable>
           </View>
         </View>
@@ -195,6 +224,17 @@ const styles = StyleSheet.create({
     color: "#d1d5db",
     fontSize: 16,
     fontWeight: "600",
+  },
+  bellDot: {
+    position: "absolute",
+    top: -2,
+    right: -2,
+    width: 10,
+    height: 10,
+    borderRadius: 5,
+    backgroundColor: "#ef4444",
+    borderWidth: 1.5,
+    borderColor: "#0f0f23",
   },
   topActions: {
     flexDirection: "row",

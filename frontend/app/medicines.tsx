@@ -31,7 +31,11 @@ import {
   Medication,
 } from "../lib/medication";
 import { SavedPrescription } from "../lib/prescription";
-import { syncReminders } from "../lib/reminders";
+import {
+  ReminderStatus,
+  requestExactAlarms,
+  syncReminders,
+} from "../lib/reminders";
 
 const BACKEND_URL = process.env.EXPO_PUBLIC_BACKEND_URL || "";
 
@@ -51,7 +55,7 @@ export default function MedicinesScreen() {
   const [taken, setTaken] = useState<Set<string>>(new Set());
   const [loading, setLoading] = useState(true);
   const [loadFailed, setLoadFailed] = useState(false);
-  const [remindersOff, setRemindersOff] = useState(false);
+  const [reminderStatus, setReminderStatus] = useState<ReminderStatus>("ok");
   const [formOpen, setFormOpen] = useState(false);
   const [editing, setEditing] = useState<Medication | null>(null);
   const [importOpen, setImportOpen] = useState(false);
@@ -80,7 +84,7 @@ export default function MedicinesScreen() {
         ),
       );
       setLoadFailed(false);
-      setRemindersOff(!(await syncReminders(loaded)));
+      setReminderStatus(await syncReminders(loaded));
     } catch {
       setLoadFailed(true);
     } finally {
@@ -327,7 +331,7 @@ export default function MedicinesScreen() {
           </Text>
         </View>
 
-        {remindersOff && (
+        {reminderStatus === "denied" && (
           <Pressable
             style={styles.warning}
             onPress={() => Linking.openSettings()}
@@ -341,6 +345,21 @@ export default function MedicinesScreen() {
               {t(
                 "Notifications are off, so you won't get reminders. Tap to open settings.",
                 "नोटिफिकेशन बंद हैं, इसलिए रिमाइंडर नहीं मिलेंगे। सेटिंग खोलने के लिए छुएँ।",
+              )}
+            </Text>
+          </Pressable>
+        )}
+
+        {reminderStatus === "approximate" && (
+          <Pressable
+            style={styles.warning}
+            onPress={() => requestExactAlarms().then(load)}
+          >
+            <Ionicons name="alarm-outline" size={20} color="#f87171" />
+            <Text style={styles.warningText}>
+              {t(
+                "Android may delay your alarms. Tap to allow exact alarms so doses ring on time.",
+                "Android आपके अलार्म देर से बजा सकता है। समय पर बजने के लिए छुएँ और सटीक अलार्म की अनुमति दें।",
               )}
             </Text>
           </Pressable>

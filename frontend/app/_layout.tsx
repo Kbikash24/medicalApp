@@ -1,14 +1,20 @@
 import { ClerkProvider, useAuth } from "@clerk/expo";
 import { tokenCache } from "@clerk/expo/token-cache";
 import AsyncStorage from "@react-native-async-storage/async-storage";
-import { Stack } from "expo-router";
+import * as Notifications from "expo-notifications";
+import { Stack, useRootNavigationState, useRouter } from "expo-router";
 import { StatusBar } from "expo-status-bar";
 import { useEffect, useMemo, useState } from "react";
-import { ActivityIndicator, View } from "react-native";
+import { ActivityIndicator, AppState, View } from "react-native";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { api, setTokenGetter } from "../lib/api";
 import { ConsentContext, consentKey } from "../lib/consent";
-import { cancelAllReminders, initReminders } from "../lib/reminders";
+import {
+  cancelAllReminders,
+  handleReminderResponse,
+  initReminders,
+  syncRemindersFromServer,
+} from "../lib/reminders";
 
 initReminders();
 
@@ -63,6 +69,31 @@ function RootNavigator() {
     [],
   );
 
+  const ready = !!isSignedIn && consent === "accepted";
+
+  // Reminders live on the phone, so rebuild them on launch and when the app returns to the foreground
+  useEffect(() => {
+    if (!ready) return;
+    syncRemindersFromServer(true);
+    const subscription = AppState.addEventListener("change", (state) => {
+      if (state === "active") syncRemindersFromServer();
+    });
+    return () => subscription.remove();
+  }, [ready]);
+
+  // Taps and action buttons (Taken / Snooze) on a dose alarm, including one that launched the app
+  const router = useRouter();
+  const navigationReady = !!useRootNavigationState()?.key;
+  const lastResponse = Notifications.useLastNotificationResponse();
+  useEffect(() => {
+    if (!ready || !navigationReady || !lastResponse) return;
+    handleReminderResponse(lastResponse)
+      .then((openMedicines) => {
+        if (openMedicines) router.push("/medicines");
+      })
+      .finally(() => Notifications.clearLastNotificationResponseAsync());
+  }, [ready, navigationReady, lastResponse, router]);
+
   if (!isLoaded || (isSignedIn && consent === "unknown")) {
     return (
       <View
@@ -92,6 +123,7 @@ function RootNavigator() {
           <Stack.Screen name="scan" />
           <Stack.Screen name="prescription" />
           <Stack.Screen name="medicines" />
+          <Stack.Screen name="notifications" />
           <Stack.Screen name="history" />
           <Stack.Screen name="dashboard" />
           <Stack.Screen name="account" />
