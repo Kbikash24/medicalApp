@@ -46,6 +46,22 @@ db = None
 # server from starting, instead of quietly keeping data in memory.
 REQUIRE_DATABASE = os.environ.get('REQUIRE_DATABASE', '').lower() in ('1', 'true', 'yes')
 
+def describe_database_error(error: Exception) -> str:
+    """A plain-language likely cause for a failed database connection (never includes the URL)"""
+    name = type(error).__name__
+    text = str(error).lower()
+    if "bad auth" in text or "authentication failed" in text:
+        return "Atlas rejected the username or password in MONGO_URL. Check the password (URL-encode special characters) and that the database user exists."
+    if name == "ServerSelectionTimeoutError":
+        return "Could not reach the cluster. In Atlas > Network Access, allow 0.0.0.0/0, and check the host in MONGO_URL."
+    if name == "InvalidURI" or "invalid uri" in text:
+        return "MONGO_URL is malformed. It must start with mongodb+srv:// and contain no quotes, spaces or <password> placeholder."
+    if name in ("ConfigurationError", "NXDOMAIN") or "dns" in text:
+        return "The cluster host in MONGO_URL does not exist or could not be resolved. Copy a fresh connection string from Atlas > Connect > Drivers."
+    if "not authorized" in text or name == "OperationFailure":
+        return "The database user lacks permission. Give it 'Read and write to any database' in Atlas > Database Access."
+    return "Unexpected database error; see the exception type above."
+
 def connect_database(mongo_url: Optional[str], db_name: Optional[str], required: bool):
     """Return (client, db), or (None, None) when no database is configured and none is required"""
     if not mongo_url:
@@ -65,8 +81,8 @@ def connect_database(mongo_url: Optional[str], db_name: Optional[str], required:
         return mongo_client, mongo_client[db_name]
     except Exception as e:
         if required:
-            raise RuntimeError(f"MONGO_URL is invalid ({type(e).__name__})") from e
-        logger.warning(f"MONGO_URL is invalid ({type(e).__name__}); using in-memory storage")
+            raise RuntimeError(f"MONGO_URL is invalid ({type(e).__name__}): {describe_database_error(e)}") from e
+        logger.warning(f"MONGO_URL is invalid ({type(e).__name__}): {describe_database_error(e)}; using in-memory storage")
         return None, None
 
 client, db = connect_database(
@@ -1069,19 +1085,6 @@ async def get_doses(date: str, user_id: str = Depends(get_current_user)):
 # Include the router in the main app
 app.include_router(api_router)
 
-def describe_database_error(error: Exception) -> str:
-    """A plain-language likely cause for a failed database connection (never includes the URL)"""
-    name = type(error).__name__
-    text = str(error).lower()
-    if "bad auth" in text or "authentication failed" in text:
-        return "Atlas rejected the username or password in MONGO_URL. Check the password (URL-encode special characters) and that the database user exists."
-    if name == "ServerSelectionTimeoutError":
-        return "Could not reach the cluster. In Atlas > Network Access, allow 0.0.0.0/0, and check the host in MONGO_URL."
-    if name in ("ConfigurationError", "NXDOMAIN") or "dns" in text:
-        return "The cluster host in MONGO_URL could not be resolved. Copy a fresh connection string from Atlas > Connect > Drivers."
-    if "not authorized" in text or name == "OperationFailure":
-        return "The database user lacks permission. Give it 'Read and write to any database' in Atlas > Database Access."
-    return "Unexpected database error; see the exception type above."
 
 @app.on_event("startup")
 async def startup_db():

@@ -110,6 +110,14 @@ def test_database_errors_get_a_plain_explanation(error, expected):
     assert "mongodb" not in hint.lower().replace("mongo_url", "")  # never echoes a connection string
 
 
+def test_malformed_url_explains_itself_at_startup():
+    # A value pasted with surrounding quotes is a common mistake in hosting dashboards
+    quoted = '"mongodb+srv://user:secret@host.example.net/"'
+    with pytest.raises(RuntimeError, match="malformed") as error:
+        server.connect_database(quoted, "medi", required=True)
+    assert "secret" not in str(error.value)  # credentials are never echoed
+
+
 def test_valid_url_returns_a_database_handle():
     mongo_client, database = server.connect_database("mongodb://localhost:27017", "medi", required=True)
     assert database.name == "medi"
