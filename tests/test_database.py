@@ -87,6 +87,29 @@ def test_missing_db_name_stops_startup_when_database_required():
         server.connect_database("mongodb://localhost:27017", None, required=True)
 
 
+class ServerSelectionTimeoutError(Exception):
+    pass
+
+
+class ConfigurationError(Exception):
+    pass
+
+
+@pytest.mark.parametrize(
+    "error, expected",
+    [
+        (RuntimeError("bad auth : authentication failed"), "username or password"),
+        (ServerSelectionTimeoutError("timed out"), "Network Access"),
+        (ConfigurationError("The DNS query name does not exist"), "could not be resolved"),
+        (RuntimeError("something else entirely"), "Unexpected"),
+    ],
+)
+def test_database_errors_get_a_plain_explanation(error, expected):
+    hint = server.describe_database_error(error)
+    assert expected in hint
+    assert "mongodb" not in hint.lower().replace("mongo_url", "")  # never echoes a connection string
+
+
 def test_valid_url_returns_a_database_handle():
     mongo_client, database = server.connect_database("mongodb://localhost:27017", "medi", required=True)
     assert database.name == "medi"
