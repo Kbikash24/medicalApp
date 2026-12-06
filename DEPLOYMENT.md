@@ -40,6 +40,15 @@
    EMERGENT_LLM_KEY=your-llm-api-key
    ```
 
+   Optional:
+
+   ```
+   CORS_ORIGINS=https://your-web-app.example.com   # comma-separated; only needed for a browser/web build
+   RATE_LIMIT_PER_MINUTE=120                       # all requests per user
+   ANALYZE_LIMIT_PER_10_MIN=10                     # scans per user
+   ANALYZE_LIMIT_PER_DAY=60
+   ```
+
 7. Click "Create Web Service"
 
 ## Step 3: Wait for Deployment

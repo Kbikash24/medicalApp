@@ -22,7 +22,9 @@ from medication_schedule import times_from_frequency, duration_days, end_date_fo
 import base64
 import json
 from emergentintegrations.llm.chat import LlmChat, UserMessage, ImageContent
-from report_files import prepare_pages, ReportFileError
+from report_files import prepare_pages, ReportFileError, MAX_UPLOAD_BYTES
+from rate_limit import SlidingWindowLimiter, acquire_all
+from body_limit import BodySizeLimitMiddleware
 
 ROOT_DIR = Path(__file__).parent
 load_dotenv(ROOT_DIR / '.env')
@@ -106,13 +108,34 @@ if USE_MONGODB:
 # Create the main app
 app = FastAPI()
 
-# Add CORS middleware BEFORE adding routes
+def parse_cors_origins(raw: Optional[str]) -> List[str]:
+    """Browser origins allowed to call the API. Native apps are not subject to CORS.
+
+    Unset means local web development only; set CORS_ORIGINS (comma-separated) for a deployed web app.
+    A wildcard is ignored on purpose.
+    """
+    if raw is None:
+        return ["http://localhost:8081", "http://localhost:19006"]
+    origins = (origin.strip().rstrip("/") for origin in raw.split(","))
+    return [origin for origin in origins if origin and origin != "*"]
+
+# Request bodies: uploads carry base64 (4/3 of the file) plus JSON overhead; everything else is small
+UPLOAD_BODY_LIMIT = MAX_UPLOAD_BYTES * 4 // 3 + 1024 * 1024
+DEFAULT_BODY_LIMIT = 1024 * 1024
+app.add_middleware(
+    BodySizeLimitMiddleware,
+    default_limit=DEFAULT_BODY_LIMIT,
+    path_limits={"/api/analyze-report": UPLOAD_BODY_LIMIT, "/api/analyze-prescription": UPLOAD_BODY_LIMIT},
+)
+
+# Added last so it is outermost and error responses (413, 429) still carry CORS headers.
+# Auth uses a Bearer token, not cookies, so credentials are not needed.
 app.add_middleware(
     CORSMiddleware,
-    allow_credentials=True,
-    allow_origins=["*"],
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_origins=parse_cors_origins(os.environ.get('CORS_ORIGINS')),
+    allow_credentials=False,
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type"],
 )
 
 # Create a router with the /api prefix
@@ -149,13 +172,58 @@ async def get_current_user(authorization: Optional[str] = Header(None)) -> str:
     except jwt.PyJWTError as e:
         logger.info(f"Rejected token: {e}")
         raise HTTPException(status_code=401, detail="Invalid or expired token")
-    return claims["sub"]
+
+    user_id = claims["sub"]
+    wait = acquire_all([general_limiter], user_id)
+    if wait:
+        raise HTTPException(
+            status_code=429,
+            detail="Too many requests. Please slow down and try again shortly.",
+            headers={"Retry-After": str(wait)},
+        )
+    return user_id
+
+def _env_int(name: str, default: int) -> int:
+    try:
+        return max(1, int(os.environ.get(name, default)))
+    except ValueError:
+        return default
+
+# Per signed-in user. Scans call a paid AI model, so they get much tighter limits.
+general_limiter = SlidingWindowLimiter(_env_int('RATE_LIMIT_PER_MINUTE', 120), 60)
+analysis_limiters = [
+    SlidingWindowLimiter(_env_int('ANALYZE_LIMIT_PER_10_MIN', 10), 600),
+    SlidingWindowLimiter(_env_int('ANALYZE_LIMIT_PER_DAY', 60), 86400),
+]
+
+def reset_rate_limits() -> None:
+    general_limiter.reset()
+    for limiter in analysis_limiters:
+        limiter.reset()
+
+def _wait_text(seconds: int) -> str:
+    if seconds >= 3600:
+        return f"{-(-seconds // 3600)} hour(s)"
+    if seconds >= 60:
+        return f"{-(-seconds // 60)} minute(s)"
+    return f"{seconds} second(s)"
+
+async def analysis_guard(user_id: str = Depends(get_current_user)) -> str:
+    """Authenticate and apply the scan limits; use on endpoints that call the AI model"""
+    wait = acquire_all(analysis_limiters, user_id)
+    if wait:
+        raise HTTPException(
+            status_code=429,
+            detail=f"You've scanned a lot in a short time. Please try again in {_wait_text(wait)}.",
+            headers={"Retry-After": str(wait)},
+        )
+    return user_id
 
 # Models
 class ReportAnalysisRequest(BaseModel):
     image_base64: Optional[str] = None  # kept for older app versions
     file_base64: Optional[str] = None  # image or PDF, detected from the file contents
-    language: str = "english"  # english or hindi
+    language: str = Field("english", max_length=20)  # english or hindi
 
 class HealthParameter(BaseModel):
     name: str
@@ -308,7 +376,7 @@ async def health_check():
     return health_status
 
 @api_router.post("/analyze-report", response_model=AnalyzedReport)
-async def analyze_report(request: ReportAnalysisRequest, user_id: str = Depends(get_current_user)):
+async def analyze_report(request: ReportAnalysisRequest, user_id: str = Depends(analysis_guard)):
     """Analyze a medical report (image or PDF) and return structured results"""
     try:
         payload = request.file_base64 or request.image_base64
@@ -770,7 +838,7 @@ async def analyze_prescription(pages: List[tuple], language: str = "english") ->
         raise HTTPException(status_code=500, detail=f"Error analyzing prescription: {str(e)}")
 
 @api_router.post("/analyze-prescription", response_model=AnalyzedPrescription)
-async def analyze_prescription_endpoint(request: ReportAnalysisRequest, user_id: str = Depends(get_current_user)):
+async def analyze_prescription_endpoint(request: ReportAnalysisRequest, user_id: str = Depends(analysis_guard)):
     """Extract the medicines and instructions from a prescription image or PDF"""
     payload = request.file_base64 or request.image_base64
     if not payload:
