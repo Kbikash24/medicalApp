@@ -14,6 +14,8 @@ services:
         sync: false
       - key: DB_NAME
         sync: false
+      - key: REQUIRE_DATABASE
+        value: "true"
       - key: EMERGENT_LLM_KEY
         sync: false
       - key: CLERK_ISSUER

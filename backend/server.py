@@ -6,6 +6,7 @@ from motor.motor_asyncio import AsyncIOMotorClient
 import jwt
 from jwt import PyJWKClient
 import os
+import certifi
 import logging
 from pathlib import Path
 from pydantic import BaseModel, Field
@@ -37,19 +38,41 @@ USE_MONGODB = False
 client = None
 db = None
 
-try:
-    mongo_url = os.environ.get('MONGO_URL')
-    if mongo_url:
-        client = AsyncIOMotorClient(mongo_url, serverSelectionTimeoutMS=10000)
-        db = client[os.environ.get('DB_NAME', 'test_database')]
-        # Test the connection
-        USE_MONGODB = True
-        logger.info("MongoDB client initialized")
-    else:
-        logger.warning("MONGO_URL not set, using in-memory storage")
-except Exception as e:
-    logger.warning(f"MongoDB initialization failed, using in-memory storage: {e}")
-    USE_MONGODB = False
+# In production set REQUIRE_DATABASE=true so a missing or broken database stops the
+# server from starting, instead of quietly keeping data in memory.
+REQUIRE_DATABASE = os.environ.get('REQUIRE_DATABASE', '').lower() in ('1', 'true', 'yes')
+
+def connect_database(mongo_url: Optional[str], db_name: Optional[str], required: bool):
+    """Return (client, db), or (None, None) when no database is configured and none is required"""
+    if not mongo_url:
+        if required:
+            raise RuntimeError("REQUIRE_DATABASE is set but MONGO_URL is missing")
+        logger.warning("MONGO_URL not set; using in-memory storage (data is lost on restart)")
+        return None, None
+    if not db_name:
+        if required:
+            raise RuntimeError("REQUIRE_DATABASE is set but DB_NAME is missing")
+        db_name = 'test_database'
+
+    try:
+        # Atlas (mongodb+srv) needs an up-to-date CA bundle on some hosts
+        options = {"tlsCAFile": certifi.where()} if mongo_url.startswith("mongodb+srv://") else {}
+        mongo_client = AsyncIOMotorClient(mongo_url, serverSelectionTimeoutMS=10000, **options)
+        return mongo_client, mongo_client[db_name]
+    except Exception as e:
+        if required:
+            raise RuntimeError(f"MONGO_URL is invalid ({type(e).__name__})") from e
+        logger.warning(f"MONGO_URL is invalid ({type(e).__name__}); using in-memory storage")
+        return None, None
+
+client, db = connect_database(
+    os.environ.get('MONGO_URL'),
+    os.environ.get('DB_NAME'),
+    REQUIRE_DATABASE,
+)
+USE_MONGODB = db is not None
+if USE_MONGODB:
+    logger.info("MongoDB client initialized")
 
 # Create the main app
 app = FastAPI()
@@ -239,7 +262,8 @@ async def health_check():
     health_status = {
         "status": "healthy",
         "mongodb": "disconnected",
-        "storage": "memory"
+        "storage": "memory",
+        "database_required": REQUIRE_DATABASE
     }
     
     if USE_MONGODB and db is not None:
@@ -319,13 +343,15 @@ async def save_report(report: AnalyzedReport, user_id: str = Depends(get_current
                 await db.reports.insert_one(report_dict)
                 logger.info(f"Report saved to MongoDB: {saved_report.id}")
             except Exception as db_error:
-                logger.error(f"MongoDB save failed, using memory: {db_error}")
-                MEMORY_REPORTS.append(saved_report)
+                logger.error(f"MongoDB save failed: {db_error}")
+                raise HTTPException(status_code=500, detail="Could not save the report. Please try again.")
         else:
             MEMORY_REPORTS.append(saved_report)
             logger.info(f"Report saved to memory: {saved_report.id}")
         
         return saved_report
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Error saving report: {e}")
         raise HTTPException(status_code=500, detail=str(e))
@@ -356,11 +382,13 @@ async def get_reports(user_id: str = Depends(get_current_user)):
                 logger.info(f"Retrieved {len(result)} reports from MongoDB")
                 return result
             except Exception as db_error:
-                logger.error(f"MongoDB fetch failed, using memory: {db_error}")
-                return own_memory_reports()
+                logger.error(f"MongoDB fetch failed: {db_error}")
+                raise HTTPException(status_code=500, detail="Could not load your reports. Please try again.")
         else:
             logger.info(f"Retrieved {len(MEMORY_REPORTS)} reports from memory")
             return own_memory_reports()
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Error getting reports: {e}")
         raise HTTPException(status_code=500, detail=str(e))
@@ -412,12 +440,7 @@ async def delete_report(report_id: str, user_id: str = Depends(get_current_user)
                 raise
             except Exception as db_error:
                 logger.error(f"MongoDB delete failed: {db_error}")
-                # Try memory fallback
-                for i, report in enumerate(MEMORY_REPORTS):
-                    if owns(report):
-                        MEMORY_REPORTS.pop(i)
-                        return {"message": "Report deleted successfully"}
-                raise HTTPException(status_code=404, detail="Report not found")
+                raise HTTPException(status_code=500, detail="Could not delete the report. Please try again.")
         else:
             for i, report in enumerate(MEMORY_REPORTS):
                 if owns(report):
@@ -779,6 +802,24 @@ async def delete_prescription(prescription_id: str, user_id: str = Depends(get_c
 
 # Include the router in the main app
 app.include_router(api_router)
+
+@app.on_event("startup")
+async def startup_db():
+    """Verify the database is reachable and create indexes"""
+    if not USE_MONGODB:
+        return
+    try:
+        await client.admin.command("ping")
+        await db.reports.create_index([("user_id", 1), ("saved_at", -1)])
+        await db.reports.create_index([("user_id", 1), ("id", 1)])
+        await db.prescriptions.create_index([("user_id", 1), ("saved_at", -1)])
+        await db.prescriptions.create_index([("user_id", 1), ("id", 1)])
+        await db.consents.create_index("user_id", unique=True)
+        logger.info(f"MongoDB connected (database: {db.name})")
+    except Exception as e:
+        logger.error(f"MongoDB startup check failed: {type(e).__name__}: {e}")
+        if REQUIRE_DATABASE:
+            raise
 
 @app.on_event("shutdown")
 async def shutdown_db_client():

@@ -1,6 +1,7 @@
 # Deployment Guide - Render
 
 ## Prerequisites
+
 1. Push your code to GitHub (create a repository if you haven't)
 2. Create a MongoDB Atlas account (free tier)
 3. Create a Render account at https://render.com
@@ -30,9 +31,12 @@
    - **Start Command**: `uvicorn server:app --host 0.0.0.0 --port $PORT`
 
 6. **Environment Variables** - Add these in the Render dashboard:
+
    ```
    MONGO_URL=mongodb+srv://your-connection-string-from-atlas
    DB_NAME=medi_production
+   REQUIRE_DATABASE=true
+   CLERK_ISSUER=https://your-instance.clerk.accounts.dev
    EMERGENT_LLM_KEY=your-llm-api-key
    ```
 
@@ -47,6 +51,7 @@
 ## Step 4: Test Your Backend
 
 Once deployed, test the API:
+
 ```bash
 curl https://your-app-name.onrender.com/
 ```
@@ -54,6 +59,7 @@ curl https://your-app-name.onrender.com/
 ## Step 5: Update Frontend
 
 Update your frontend's environment variables to use the new backend URL:
+
 ```
 EXPO_PUBLIC_BACKEND_URL=https://your-app-name.onrender.com
 ```
@@ -68,6 +74,7 @@ EXPO_PUBLIC_BACKEND_URL=https://your-app-name.onrender.com
 ## Troubleshooting
 
 If deployment fails, check:
+
 1. Render logs for error messages
 2. All environment variables are set correctly
 3. MongoDB Atlas network access allows all IPs

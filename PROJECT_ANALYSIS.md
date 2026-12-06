@@ -111,23 +111,23 @@ flowchart LR
 
 ## 4. Features to implement (prioritised)
 
-| Priority | Feature                                                                                    | Value                       |
-| -------- | ------------------------------------------------------------------------------------------ | --------------------------- |
-| P0       | Medical disclaimer, consent screen, delete-my-data (done; privacy policy URL still needed) | Legal and store compliance  |
-| P0       | Deploy auth backend: set `CLERK_ISSUER` on Render, redeploy, rebuild APK                   | Makes per-user privacy live |
-| P0       | Mongo-only persistence with a startup check (drop the silent memory fallback)              | Reliability                 |
-| P0       | Rate limiting and image size limit; restrict CORS                                          | Cost and abuse control      |
-| P1       | Structured LLM output (JSON schema) with validation and one retry                          | Fewer failures              |
-| P1       | Client-side image compression before upload (PDF support is done)                          | Speed and coverage          |
-| P1       | Store images (Cloudinary or S3) and show original next to the analysis                     | Trust                       |
-| P1       | Compare-reports screen (wire up the existing endpoint)                                     | Core value                  |
-| P1       | Real trend engine: normalised parameter names and units, reference-range aware             | Dashboard accuracy          |
-| P2       | Family profiles                                                                            | Retention                   |
-| P2       | Export / share as PDF                                                                      | Utility                     |
-| P2       | Reminders and follow-ups (local notifications)                                             | Engagement                  |
-| P2       | Urgent-value alerts with a "see a doctor" call to action                                   | Safety                      |
-| P3       | More languages (i18n), Hindi auth screens                                                  | Reach                       |
-| P3       | Offline cache, biometric lock, theme options                                               | Polish                      |
+| Priority | Feature                                                                                                                        | Value                       |
+| -------- | ------------------------------------------------------------------------------------------------------------------------------ | --------------------------- |
+| P0       | Medical disclaimer, consent screen, delete-my-data (done; privacy policy URL still needed)                                     | Legal and store compliance  |
+| P0       | Deploy auth backend: set `CLERK_ISSUER` on Render, redeploy, rebuild APK                                                       | Makes per-user privacy live |
+| P0       | Mongo-only persistence with a startup check (done in code: set `REQUIRE_DATABASE=true`; needs a working `MONGO_URL` on Render) | Reliability                 |
+| P0       | Rate limiting and image size limit; restrict CORS                                                                              | Cost and abuse control      |
+| P1       | Structured LLM output (JSON schema) with validation and one retry                                                              | Fewer failures              |
+| P1       | Client-side image compression before upload (PDF support is done)                                                              | Speed and coverage          |
+| P1       | Store images (Cloudinary or S3) and show original next to the analysis                                                         | Trust                       |
+| P1       | Compare-reports screen (wire up the existing endpoint)                                                                         | Core value                  |
+| P1       | Real trend engine: normalised parameter names and units, reference-range aware                                                 | Dashboard accuracy          |
+| P2       | Family profiles                                                                                                                | Retention                   |
+| P2       | Export / share as PDF                                                                                                          | Utility                     |
+| P2       | Reminders and follow-ups (local notifications)                                                                                 | Engagement                  |
+| P2       | Urgent-value alerts with a "see a doctor" call to action                                                                       | Safety                      |
+| P3       | More languages (i18n), Hindi auth screens                                                                                      | Reach                       |
+| P3       | Offline cache, biometric lock, theme options                                                                                   | Polish                      |
 
 ## 5. Development blueprint
 
